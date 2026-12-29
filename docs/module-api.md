@@ -6,7 +6,7 @@ Other Canopus ABI 2 modules (C or Rust) call LuminKit without linking against Lu
 
 Include LuminKit's public headers from `LuminKit/include/`:
 
-- `luminkit_abi.h` — binary ABI v1.4 types, constants, error codes, bus topics, gradient & 2D draw descriptors, and `struct luminkit_service_v1`.
+- `luminkit_abi.h` — binary ABI v1.5 types, constants, error codes, bus topics, gradient & 2D draw descriptors, Focus V2 ext/scheduler types, and `struct luminkit_service_v1`.
 - `luminkit_client.h` — header-only C helper for discovery, lifecycle event binding, and typed calls.
 - `luminkit_widget_dsl.h` — header-only C builder, gradient, 2D draw-command, and node-patch DSL for ABI 1.4 widgets.
 - `luminkit_widget_presets.h` — parameterized replicator builders for all 25 `p67` / 23 `q66` built-in system widgets.
@@ -223,8 +223,12 @@ Key rules:
 
 Callers that prefer not to retain a C vtable pointer (such as Rust modules without a C FFI wrapper) can publish a `struct luminkit_cmd_msg_v1` directly on `LUMINKIT_BUS_TOPIC_CMD` (`"luminkit/cmd"`). LuminKit executes the operation synchronously and stores the return code in `msg.reply->result`.
 
-As of **ABI 1.3**, all 19 service operations are supported over `luminkit/cmd`:
-`QUERY_CAPS` (1), `WIDGET_REG` (2), `WIDGET_UNREG` (3), `NOTIFY_POST` (4), `ISLAND_PUBLISH` (5), `ISLAND_DISMISS` (6), `TILE_REG` (7), `TILE_SET_STATE` (8), `TILE_UNREG` (9), `UNREG_OWNER` (10), `WIDGET_UPDATE` (11), `NOTIFY_CANCEL` (12), `NOTIFY_QUERY_QUOTA` (13), `ISLAND_UPDATE` (14), `TILE_UPDATE` (15), `OPEN_PAGE` (16, with `struct luminkit_page_req_v1` in `in_data`), `WIDGET_SET_CANVAS` (17), `WIDGET_PATCH_NODES` (18), and `WIDGET_METRICS` (19).
+As of **ABI 1.5**, all 23 service operations are supported over `luminkit/cmd`:
+`QUERY_CAPS` (1), `WIDGET_REG` (2), `WIDGET_UNREG` (3), `NOTIFY_POST` (4), `ISLAND_PUBLISH` (5), `ISLAND_DISMISS` (6), `TILE_REG` (7), `TILE_SET_STATE` (8), `TILE_UNREG` (9), `UNREG_OWNER` (10), `WIDGET_UPDATE` (11), `NOTIFY_CANCEL` (12), `NOTIFY_QUERY_QUOTA` (13), `ISLAND_UPDATE` (14), `TILE_UPDATE` (15), `OPEN_PAGE` (16, with `struct luminkit_page_req_v1` in `in_data`), `WIDGET_SET_CANVAS` (17), `WIDGET_PATCH_NODES` (18), `WIDGET_METRICS` (19), `ISLAND_PUBLISH_EXT` (20, with `struct luminkit_island_ext_req_v1` in `in_data`), `SCHED_UPSERT` (21, with `struct luminkit_sched_job_v1`), `SCHED_CANCEL` (22, with `struct luminkit_sched_cancel_req_v1`), and `SCHED_CLEAR_OWNER` (23, with `owner_id` string).
+
+New **ABI 1.5** C client helpers:
+- `luminkit_island_publish_ext(&s_lk, &desc, &ext)` (adds optional `app_name`, `hint_label`, `hint_value`, `small_icon_path` and `LUMINKIT_ISLAND_FLAG_VIBRATE`)
+- `luminkit_sched_upsert(&s_lk, &job)` / `luminkit_sched_cancel(&s_lk, owner_id, job_key)` / `luminkit_sched_clear_owner(&s_lk, owner_id)` (exact UTC epoch seconds, zero business policy)
 
 > **Reentrancy reminder**: Never publish on `luminkit/cmd` from inside a `ctx->bus` callback (such as `luminkit/ready`) — Canopus rejects recursive bus publishes with `CANOPUS_SVC_ERR_BUSY`. Use the direct `struct luminkit_service_v1 *` pointer carried in `luminkit/ready` instead.
 

@@ -5,7 +5,7 @@
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Canopus ABI](https://img.shields.io/badge/Canopus_ABI-2-brightgreen.svg)](Canopus.toml)
-[![LuminKit ABI](https://img.shields.io/badge/LuminKit_ABI-1.4-informational.svg)](include/luminkit_abi.h)
+[![LuminKit ABI](https://img.shields.io/badge/LuminKit_ABI-1.5-informational.svg)](include/luminkit_abi.h)
 
 ---
 
@@ -18,9 +18,10 @@
   - [`demo/quickapp-demo/`](demo/quickapp-demo/) — 伴生快应用调用示例（`@app-module/luminkit`）
 - **四大能力域**：
   1. **小组件 (`widget`)**：支持模板卡片与 **ABI 1.4 自由画布 + 2D 矢量绘图与渐变引擎**（[`luminkit_widget_dsl.h`](include/luminkit_widget_dsl.h) / [`luminkit_widget_presets.h`](include/luminkit_widget_presets.h) — 卡片与组件原生线性渐变、嵌套 `BOX` 的 `ABSOLUTE` / `COLUMN` / `ROW` / `GRID` 布局、`LUMINKIT_WNODE_DRAW` 抗锯齿线段/折线填充/圆弧/径向光晕/柱状图与区间条；在 `p67` 上以 `326px` 竖向滚动卡片池渲染全部 25 款系统预设，在 `q66` 上以系统原生的“一页一个小组件” (`212×520`, `LUMINKIT_WMETRIC_FLAG_PAGE_PER_WIDGET`) 渲染全部 23 款全屏系统预设）
-  2. **通知 (`notification`)**：发送 / 标签替换 / 取消 / 配额查询（当前已接入 Canopus `ctx->notify` 基础桥接）
-  3. **超级岛通知 (`super_island`)**：发布 / 更新进度与配色 / 关闭实时胶囊
+  2. **通知 (`notification`)**：发送 / 标签替换 / 取消 / 配额查询（`ctx->notify` 基础桥接，与超级岛/焦点通知完全独立、无互斥限制）
+  3. **超级岛通知 / 焦点通知 (`super_island`)**：基于 Focus V2 原生接口（`luminkit_island_publish_ext`、`LUMINKIT_ISLAND_FLAG_VIBRATE`），支持发布 / 更新进度与配色 / 关闭实时胶囊、动态多应用图标同步（无内置图标），覆盖 `10 Pro (3.101.043)`、`11 (4.100.211)`、`10 (3.1.33)`、`9 Pro (3.1.190)`，并提供可选精确时间戳定时触发（ABI 1.5 `sched_*`）
   4. **控制中心快捷按钮 (`quick_tile`)**：注册 / 更新 / 状态同步 / 注销快捷开关，支持单击开关切换、长按进入页面、单击直接进入页面（`luminkit_open_page`）
+- **快应用通用 SDK**：[`sdk/quickapp/luminkit-sdk.js`](sdk/quickapp/luminkit-sdk.js) 优先探测原生 `@app-module/luminkit`，在暂不支持的固件上自动降级为单文件覆盖写 JSON 信箱（`internal://files/luminkit_ipc_req.json` + `luminkit_ipc_ack.json`，2s 轻量 `stat` + 30s 自动发现新应用）。配套通用 PNG→`.bin` 图标转换工具 [`scripts/make_notify_icon.py`](scripts/make_notify_icon.py)。
 
 ---
 
@@ -61,9 +62,12 @@
 
 | 设备型号 | 代号 | Canopus Target ID | 状态 | 小组件 | 通知 | 超级岛 | 快捷按钮 | 快应用桥接 |
 |---|---|---|---|---|---|---|---|---|
-| **Xiaomi Band 10 Pro** | `p67` | [`xiaomi-band-10-pro-3.101.043`](targets/xiaomi-band-10-pro-3.101.043/README.md) | Mirage 通过 (`8/8` + 快捷按钮 + 小组件实测)，实机 `NOT_PROBED` | **原生注入 (Mirage 实测)** | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | **原生注入 (Mirage 实测)** | 已探测 `ADR-CAN-014`（待绑定 Feature 描述） |
-| **Xiaomi Band 11 (CN/NFC/TC)** | `q66` | [`xiaomi-band-11-4.100.211`](targets/xiaomi-band-11-4.100.211/README.md) | Mirage 通过 (`8/8` + 快捷按钮 + 小组件实测)，实机 `NOT_PROBED` | **原生注入 (Mirage 实测)** | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | **原生注入 (Mirage 实测)** | 待上游 Canopus 支持 q66 `ADR-CAN-014` |
-| **Xiaomi Band 11 (q66ys)** | `q66` | [`xiaomi-band-11-4.100.230`](targets/xiaomi-band-11-4.100.230/README.md) | Mirage 通过 (`8/8` + Manager UI + 快捷按钮 + 小组件实测)，实机 `NOT_PROBED` | **原生注入 (Mirage 实测)** | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | **原生注入 (Mirage 实测)** | 待上游 Canopus 支持 q66 `ADR-CAN-014` |
+| **Xiaomi Band 10 Pro** | `p67` | [`xiaomi-band-10-pro-3.101.043`](targets/xiaomi-band-10-pro-3.101.043/README.md) | Mirage 通过 (`8/8` + 快捷按钮 + 小组件 + Focus V2 实时胶囊/调度实测)，实机 `NOT_PROBED` | **原生注入 (Mirage 实测)** | 基础桥接 (`ctx->notify`) | **原生 Focus V2 (`scene=2`, Mirage 实测)** | **原生注入 (Mirage 实测)** | 已探测 `ADR-CAN-014` + JSON 信箱 SDK |
+| **Xiaomi Band 11 (CN/NFC/TC)** | `q66` | [`xiaomi-band-11-4.100.211`](targets/xiaomi-band-11-4.100.211/README.md) | Mirage 通过 (`8/8` + 快捷按钮 + 小组件 + Focus V2 实时胶囊/调度实测)，实机 `NOT_PROBED` | **原生注入 (Mirage 实测)** | 基础桥接 (`ctx->notify`) | **原生 Focus V2 (`scene=2`, OS4 安全, Mirage 实测)** | **原生注入 (Mirage 实测)** | JSON 信箱 SDK |
+| **Xiaomi Band 11 (q66ys)** | `q66` | [`xiaomi-band-11-4.100.230`](targets/xiaomi-band-11-4.100.230/README.md) | Mirage 通过 (`8/8` + Manager UI + 快捷按钮 + 小组件实测)，实机 `NOT_PROBED` | **原生注入 (Mirage 实测)** | 基础桥接 (`ctx->notify`) | 桩实现 (fail-closed) | **原生注入 (Mirage 实测)** | JSON 信箱 SDK |
+| **Xiaomi Band 10** | `xiaomi-band-10` | [`xiaomi-band-10-3.1.33`](targets/xiaomi-band-10-3.1.33/README.md) | 宿主单测 + 目标编译，待 Mirage/实机 | 不支持 | 基础桥接 (`ctx->notify`) | **原生 Focus V2 (组合路径)** | 不支持 | JSON 信箱 SDK |
+| **Xiaomi Band 10** | `xiaomi-band-10` | [`xiaomi-band-10-3.1.28`](targets/xiaomi-band-10-3.1.28/README.md) | 宿主单测 + 目标编译，待 Mirage/实机 | 不支持 | 基础桥接 (`ctx->notify`) | 不支持 (fail-closed) | 不支持 | JSON 信箱 SDK |
+| **Xiaomi Band 9 Pro** | `xiaomi-band-9-pro` | [`xiaomi-band-9-pro-3.1.190`](targets/xiaomi-band-9-pro-3.1.190/README.md) | 宿主单测 + 目标编译，待 Mirage/实机 | 不支持 | 基础桥接 (`ctx->notify`) | **原生 Focus V2 (`scene=0` + LVGL v8)** | 不支持 | JSON 信箱 SDK |
 
 > **说明**：各固件目标使用精确 AP SHA-256 钉死与独立目标适配层，未实现的固件注入后端默认 fail-closed 返回 `LUMINKIT_ERR_NOT_IMPLEMENTED`，绝不猜测或越界调用未验证地址。Mirage 验收结果仅代表模拟器级证据，不等同于真机验收。
 
@@ -86,7 +90,7 @@ CANOPUS_ROOT=/Volumes/Yulimfish/Projects/Canopus sh scripts/package.sh --with-de
 ```
 
 产物输出：
-- `dist/luminkit-0.1.0.canopus`（含 `043` / `211` / `230` 三目标 ELF、CMI2 回执及 `i18n.bin`）
+- `dist/luminkit-0.1.0.canopus`（含 6 目标 ELF、CMI2 回执及 `i18n.bin`）
 - `demo/luminkit_demo/dist/luminkit_demo-0.1.0.canopus`
 
 ### 3. 基于真实 Mirage 模拟器运行端到端验证

@@ -10,7 +10,7 @@ while [ "$#" -gt 0 ]; do
         --with-demo) WITH_DEMO=1 ;;
         -h|--help)
             printf 'usage: build.sh [target-id|all] [--with-demo]\n'
-            printf 'targets: xiaomi-band-10-pro-3.101.043 | xiaomi-band-11-4.100.211 | xiaomi-band-11-4.100.230 | all\n'
+            printf 'targets: xiaomi-band-10-pro-3.101.043 | xiaomi-band-11-4.100.211 | xiaomi-band-11-4.100.230 | xiaomi-band-10-3.1.33 | xiaomi-band-10-3.1.28 | xiaomi-band-9-pro-3.1.190 | all\n'
             exit 0
             ;;
         *) TARGET_ID="$1" ;;
@@ -27,7 +27,7 @@ CANOPUS_CLI=${CANOPUS_CLI:-"$SDK/target/debug/canopus"}
 [ -x "$CANOPUS_CLI" ] || { printf 'error: missing canopus CLI at %s (build with: cargo build -p canopus-cli in Canopus)\n' "$CANOPUS_CLI" >&2; exit 1; }
 
 if [ "$TARGET_ID" = "all" ]; then
-    TARGETS="xiaomi-band-10-pro-3.101.043 xiaomi-band-11-4.100.211 xiaomi-band-11-4.100.230"
+    TARGETS="xiaomi-band-10-pro-3.101.043 xiaomi-band-11-4.100.211 xiaomi-band-11-4.100.230 xiaomi-band-10-3.1.33 xiaomi-band-10-3.1.28 xiaomi-band-9-pro-3.1.190"
 else
     TARGETS="$TARGET_ID"
 fi
@@ -46,6 +46,9 @@ PINNED = {
     "xiaomi-band-10-pro-3.101.043": "519307675665e4866d722a8119a98589c397b614ac3294cb87bfc86de45756ec",
     "xiaomi-band-11-4.100.211": "88b17bc5b6f7942985b59421ff0521ca37d14d51b388f0d8ad1ec2932e61126b",
     "xiaomi-band-11-4.100.230": "44388c5afac1381767abd2c5e72605cb78b3697d9a812233d8f89369953c5f7c",
+    "xiaomi-band-10-3.1.33": "f8d5e314c6297e43d24078c5dc1f3b7205612d9a49f8d29d2ec45a2f959b9df7",
+    "xiaomi-band-10-3.1.28": "fb726472416e99ba11d1c20ce8f0d4f0831a6e9a673d63bb5918e2c3921d8845",
+    "xiaomi-band-9-pro-3.1.190": "3e264bc267431ec71843cc7c2e4acd928b9280ea39ee1cd888636adcebabf82f",
 }
 
 root, sdk, *targets = sys.argv[1:]

@@ -318,6 +318,76 @@ static inline int32_t luminkit_widget_query_metrics(
     return client->service->widget_query_metrics(client->generation, out_metrics);
 }
 
+static inline int32_t luminkit_island_publish_ext(
+    const struct luminkit_client *client,
+    const struct luminkit_island_desc_v1 *desc,
+    const struct luminkit_island_ext_v1 *ext)
+{
+    if (!luminkit_client_is_bound(client)) {
+        return LUMINKIT_ERR_STATE;
+    }
+    if (client->service->abi_minor < 5u ||
+        client->service->struct_size <
+            offsetof(struct luminkit_service_v1, island_publish_ext) +
+                sizeof(client->service->island_publish_ext) ||
+        client->service->island_publish_ext == 0) {
+        return LUMINKIT_ERR_UNSUPPORTED;
+    }
+    return client->service->island_publish_ext(client->generation, desc, ext);
+}
+
+static inline int32_t luminkit_sched_upsert(
+    const struct luminkit_client *client,
+    const struct luminkit_sched_job_v1 *job)
+{
+    if (!luminkit_client_is_bound(client)) {
+        return LUMINKIT_ERR_STATE;
+    }
+    if (client->service->abi_minor < 5u ||
+        client->service->struct_size <
+            offsetof(struct luminkit_service_v1, sched_upsert) +
+                sizeof(client->service->sched_upsert) ||
+        client->service->sched_upsert == 0) {
+        return LUMINKIT_ERR_UNSUPPORTED;
+    }
+    return client->service->sched_upsert(client->generation, job);
+}
+
+static inline int32_t luminkit_sched_cancel(
+    const struct luminkit_client *client,
+    const char *owner_id,
+    const char *job_key)
+{
+    if (!luminkit_client_is_bound(client)) {
+        return LUMINKIT_ERR_STATE;
+    }
+    if (client->service->abi_minor < 5u ||
+        client->service->struct_size <
+            offsetof(struct luminkit_service_v1, sched_cancel) +
+                sizeof(client->service->sched_cancel) ||
+        client->service->sched_cancel == 0) {
+        return LUMINKIT_ERR_UNSUPPORTED;
+    }
+    return client->service->sched_cancel(client->generation, owner_id, job_key);
+}
+
+static inline int32_t luminkit_sched_clear_owner(
+    const struct luminkit_client *client,
+    const char *owner_id)
+{
+    if (!luminkit_client_is_bound(client)) {
+        return LUMINKIT_ERR_STATE;
+    }
+    if (client->service->abi_minor < 5u ||
+        client->service->struct_size <
+            offsetof(struct luminkit_service_v1, sched_clear_owner) +
+                sizeof(client->service->sched_clear_owner) ||
+        client->service->sched_clear_owner == 0) {
+        return LUMINKIT_ERR_UNSUPPORTED;
+    }
+    return client->service->sched_clear_owner(client->generation, owner_id);
+}
+
 #ifdef __cplusplus
 }
 #endif

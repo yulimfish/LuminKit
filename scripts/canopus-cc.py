@@ -9,6 +9,9 @@ TARGET_FLAGS = {
     'xiaomi-band-10-pro-3.101.043': ['-DLUMINKIT_TARGET_P67_043=1'],
     'xiaomi-band-11-4.100.211': ['-DLUMINKIT_TARGET_Q66_211=1'],
     'xiaomi-band-11-4.100.230': ['-DLUMINKIT_TARGET_Q66_230=1'],
+    'xiaomi-band-10-3.1.33': ['-DLUMINKIT_TARGET_BAND10_33=1'],
+    'xiaomi-band-10-3.1.28': ['-DLUMINKIT_TARGET_BAND10_28=1'],
+    'xiaomi-band-9-pro-3.1.190': ['-DLUMINKIT_TARGET_BAND9P_190=1'],
 }
 
 

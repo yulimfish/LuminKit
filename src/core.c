@@ -150,6 +150,26 @@ struct lk_tile_slot {
     void *user_data;
 };
 
+struct lk_sched_slot {
+    uint8_t used;
+    uint8_t kind; /* enum luminkit_sched_kind */
+    uint8_t reserved[2];
+    uint32_t trigger_epoch_sec;
+    uint32_t accent_rgb;
+    uint32_t priority;
+    uint32_t flags;
+    char owner_id[LUMINKIT_OWNER_ID_MAX];
+    char job_key[LUMINKIT_KEY_MAX];
+    char title[LUMINKIT_TITLE_MAX];
+    char body[LUMINKIT_BODY_MAX];
+    char short_text[LUMINKIT_KEY_MAX];
+    char app_name[LUMINKIT_TITLE_MAX];
+    char hint_label[LUMINKIT_KEY_MAX];
+    char hint_value[LUMINKIT_KEY_MAX];
+    char icon_path[LUMINKIT_PATH_MAX];
+    char small_icon_path[LUMINKIT_PATH_MAX];
+};
+
 static struct {
     const struct canopus_context_v1 *ctx;
     const struct luminkit_target_adapter *adapter;
@@ -174,6 +194,7 @@ static struct {
     struct lk_notify_slot notifs[LUMINKIT_MAX_NOTIFS];
     struct lk_island_slot islands[LUMINKIT_MAX_ISLANDS];
     struct lk_tile_slot tiles[LUMINKIT_MAX_TILES];
+    struct lk_sched_slot sched_jobs[LUMINKIT_MAX_SCHED_JOBS];
 } s_core;
 
 static void widget_pool_free(struct lk_widget_slot *slot)
@@ -978,8 +999,9 @@ static int32_t svc_notify_query_quota(uint32_t expected_gen,
 
 /* --- Domain 3: Super Island --- */
 
-static int32_t svc_island_publish(uint32_t expected_gen,
-                                  const struct luminkit_island_desc_v1 *desc)
+static int32_t island_publish_internal(uint32_t expected_gen,
+                                       const struct luminkit_island_desc_v1 *desc,
+                                       const struct luminkit_island_ext_v1 *ext)
 {
     uint32_t i;
     int32_t free_idx = -1;
@@ -997,6 +1019,15 @@ static int32_t svc_island_publish(uint32_t expected_gen,
         !valid_optional_str(desc->short_text, LUMINKIT_KEY_MAX) ||
         !valid_optional_str(desc->icon_path, LUMINKIT_PATH_MAX)) {
         return LUMINKIT_ERR_ARGUMENT;
+    }
+    if (ext != 0) {
+        if (ext->struct_size < sizeof(*ext)) return LUMINKIT_ERR_ARGUMENT;
+        if (!valid_optional_str(ext->app_name, LUMINKIT_TITLE_MAX) ||
+            !valid_optional_str(ext->hint_label, LUMINKIT_KEY_MAX) ||
+            !valid_optional_str(ext->hint_value, LUMINKIT_KEY_MAX) ||
+            !valid_optional_str(ext->small_icon_path, LUMINKIT_PATH_MAX)) {
+            return LUMINKIT_ERR_ARGUMENT;
+        }
     }
     if (desc->template_kind < LUMINKIT_ISLAND_TPL_PILL ||
         desc->template_kind > LUMINKIT_ISLAND_TPL_CUSTOM ||
@@ -1018,10 +1049,13 @@ static int32_t svc_island_publish(uint32_t expected_gen,
 
     id = alloc_handle();
     if ((desc->flags & LUMINKIT_ISLAND_FLAG_DRY_RUN) == 0u) {
-        if (s_core.adapter->ops.island_attach == 0) {
+        if (s_core.adapter->ops.island_attach_ext != 0) {
+            rc = s_core.adapter->ops.island_attach_ext(s_core.ctx, id, desc, ext);
+        } else if (s_core.adapter->ops.island_attach != 0) {
+            rc = s_core.adapter->ops.island_attach(s_core.ctx, id, desc);
+        } else {
             return LUMINKIT_ERR_NOT_IMPLEMENTED;
         }
-        rc = s_core.adapter->ops.island_attach(s_core.ctx, id, desc);
         if (rc != LUMINKIT_OK) {
             s_core.last_error = rc;
             return rc;
@@ -1048,6 +1082,19 @@ static int32_t svc_island_publish(uint32_t expected_gen,
     slot->on_event = desc->on_event;
     slot->user_data = desc->user_data;
     return id;
+}
+
+static int32_t svc_island_publish(uint32_t expected_gen,
+                                  const struct luminkit_island_desc_v1 *desc)
+{
+    return island_publish_internal(expected_gen, desc, 0);
+}
+
+static int32_t svc_island_publish_ext(uint32_t expected_gen,
+                                      const struct luminkit_island_desc_v1 *desc,
+                                      const struct luminkit_island_ext_v1 *ext)
+{
+    return island_publish_internal(expected_gen, desc, ext);
 }
 
 static int32_t svc_island_update(uint32_t expected_gen,
@@ -1341,6 +1388,177 @@ static int32_t svc_unregister_owner(uint32_t expected_gen, const char *owner_id)
             removed++;
         }
     }
+    for (i = 0u; i < LUMINKIT_MAX_SCHED_JOBS; i++) {
+        if (s_core.sched_jobs[i].used &&
+            luminkit_str_eq(s_core.sched_jobs[i].owner_id, owner_id)) {
+            canopus_memset(&s_core.sched_jobs[i], 0, sizeof(s_core.sched_jobs[i]));
+            removed++;
+        }
+    }
+    return removed;
+}
+
+/* --- ABI 1.4 Optional Exact-Timestamp Scheduler (zero business policy) --- */
+
+static int32_t fire_sched_slot(const struct lk_sched_slot *j)
+{
+    if (j->kind == LUMINKIT_SCHED_KIND_NOTIFY) {
+        struct luminkit_notification_req_v1 req;
+        canopus_memset(&req, 0, sizeof(req));
+        req.struct_size = sizeof(req);
+        req.owner_id = j->owner_id;
+        req.tag = j->job_key;
+        req.title = j->title;
+        req.body = (j->body[0] != '\0') ? j->body : " ";
+        req.icon_path = (j->icon_path[0] != '\0') ? j->icon_path : 0;
+        req.priority = j->priority;
+        req.flags = j->flags;
+        return svc_notify_post(s_core.generation, &req);
+    }
+    if (j->kind == LUMINKIT_SCHED_KIND_ISLAND) {
+        struct luminkit_island_desc_v1 desc;
+        struct luminkit_island_ext_v1 ext;
+        uint32_t i;
+        /* Replace any existing island with the same (owner_id, job_key). */
+        for (i = 0u; i < LUMINKIT_MAX_ISLANDS; i++) {
+            if (s_core.islands[i].used &&
+                luminkit_str_eq(s_core.islands[i].owner_id, j->owner_id) &&
+                luminkit_str_eq(s_core.islands[i].island_key, j->job_key)) {
+                (void)svc_island_dismiss(s_core.generation, s_core.islands[i].id);
+                break;
+            }
+        }
+        canopus_memset(&desc, 0, sizeof(desc));
+        desc.struct_size = sizeof(desc);
+        desc.owner_id = j->owner_id;
+        desc.island_key = j->job_key;
+        desc.title = j->title;
+        desc.subtitle = (j->body[0] != '\0') ? j->body : 0;
+        desc.short_text = (j->short_text[0] != '\0') ? j->short_text : 0;
+        desc.icon_path = (j->icon_path[0] != '\0') ? j->icon_path : 0;
+        desc.template_kind = LUMINKIT_ISLAND_TPL_PILL;
+        desc.accent_rgb = j->accent_rgb;
+        desc.priority = j->priority;
+        desc.flags = j->flags;
+
+        canopus_memset(&ext, 0, sizeof(ext));
+        ext.struct_size = sizeof(ext);
+        ext.app_name = (j->app_name[0] != '\0') ? j->app_name : 0;
+        ext.hint_label = (j->hint_label[0] != '\0') ? j->hint_label : 0;
+        ext.hint_value = (j->hint_value[0] != '\0') ? j->hint_value : 0;
+        ext.small_icon_path = (j->small_icon_path[0] != '\0') ? j->small_icon_path : 0;
+
+        return island_publish_internal(s_core.generation, &desc, &ext);
+    }
+    return LUMINKIT_ERR_ARGUMENT;
+}
+
+static int32_t svc_sched_upsert(uint32_t expected_gen,
+                                const struct luminkit_sched_job_v1 *job)
+{
+    uint32_t i;
+    int32_t slot_idx = -1;
+    int32_t rc = check_active_gen(expected_gen);
+    struct lk_sched_slot *slot;
+
+    if (rc != LUMINKIT_OK) return rc;
+    if (job == 0 || job->struct_size < sizeof(*job)) return LUMINKIT_ERR_ARGUMENT;
+    if (!valid_required_str(job->owner_id, LUMINKIT_OWNER_ID_MAX) ||
+        !valid_required_str(job->job_key, LUMINKIT_KEY_MAX) ||
+        !valid_required_str(job->title, LUMINKIT_TITLE_MAX) ||
+        !valid_optional_str(job->body, LUMINKIT_BODY_MAX) ||
+        !valid_optional_str(job->short_text, LUMINKIT_KEY_MAX) ||
+        !valid_optional_str(job->app_name, LUMINKIT_TITLE_MAX) ||
+        !valid_optional_str(job->hint_label, LUMINKIT_KEY_MAX) ||
+        !valid_optional_str(job->hint_value, LUMINKIT_KEY_MAX) ||
+        !valid_optional_str(job->icon_path, LUMINKIT_PATH_MAX) ||
+        !valid_optional_str(job->small_icon_path, LUMINKIT_PATH_MAX)) {
+        return LUMINKIT_ERR_ARGUMENT;
+    }
+    if (job->kind != LUMINKIT_SCHED_KIND_NOTIFY &&
+        job->kind != LUMINKIT_SCHED_KIND_ISLAND) {
+        return LUMINKIT_ERR_ARGUMENT;
+    }
+
+    for (i = 0u; i < LUMINKIT_MAX_SCHED_JOBS; i++) {
+        if (s_core.sched_jobs[i].used) {
+            if (luminkit_str_eq(s_core.sched_jobs[i].owner_id, job->owner_id) &&
+                luminkit_str_eq(s_core.sched_jobs[i].job_key, job->job_key)) {
+                slot_idx = (int32_t)i;
+                break;
+            }
+        } else if (slot_idx < 0) {
+            slot_idx = (int32_t)i;
+        }
+    }
+    if (slot_idx < 0) return LUMINKIT_ERR_NOMEM;
+
+    slot = &s_core.sched_jobs[slot_idx];
+    canopus_memset(slot, 0, sizeof(*slot));
+    slot->used = 1u;
+    slot->kind = (uint8_t)job->kind;
+    slot->trigger_epoch_sec = job->trigger_epoch_sec;
+    slot->accent_rgb = job->accent_rgb;
+    slot->priority = job->priority;
+    slot->flags = job->flags;
+    (void)luminkit_str_copy(slot->owner_id, sizeof(slot->owner_id), job->owner_id);
+    (void)luminkit_str_copy(slot->job_key, sizeof(slot->job_key), job->job_key);
+    (void)luminkit_str_copy(slot->title, sizeof(slot->title), job->title);
+    (void)luminkit_str_copy(slot->body, sizeof(slot->body), job->body);
+    (void)luminkit_str_copy(slot->short_text, sizeof(slot->short_text), job->short_text);
+    (void)luminkit_str_copy(slot->app_name, sizeof(slot->app_name), job->app_name);
+    (void)luminkit_str_copy(slot->hint_label, sizeof(slot->hint_label), job->hint_label);
+    (void)luminkit_str_copy(slot->hint_value, sizeof(slot->hint_value), job->hint_value);
+    (void)luminkit_str_copy(slot->icon_path, sizeof(slot->icon_path), job->icon_path);
+    (void)luminkit_str_copy(slot->small_icon_path, sizeof(slot->small_icon_path),
+                            job->small_icon_path);
+
+    if (job->trigger_epoch_sec == 0u) {
+        struct lk_sched_slot immediate = *slot;
+        canopus_memset(slot, 0, sizeof(*slot));
+        return fire_sched_slot(&immediate);
+    }
+    return LUMINKIT_OK;
+}
+
+static int32_t svc_sched_cancel(uint32_t expected_gen,
+                                const char *owner_id,
+                                const char *job_key)
+{
+    uint32_t i;
+    int32_t rc = check_active_gen(expected_gen);
+    if (rc != LUMINKIT_OK) return rc;
+    if (!valid_required_str(owner_id, LUMINKIT_OWNER_ID_MAX) ||
+        !valid_required_str(job_key, LUMINKIT_KEY_MAX)) {
+        return LUMINKIT_ERR_ARGUMENT;
+    }
+    for (i = 0u; i < LUMINKIT_MAX_SCHED_JOBS; i++) {
+        if (s_core.sched_jobs[i].used &&
+            luminkit_str_eq(s_core.sched_jobs[i].owner_id, owner_id) &&
+            luminkit_str_eq(s_core.sched_jobs[i].job_key, job_key)) {
+            canopus_memset(&s_core.sched_jobs[i], 0, sizeof(s_core.sched_jobs[i]));
+            return LUMINKIT_OK;
+        }
+    }
+    return LUMINKIT_ERR_NOTFOUND;
+}
+
+static int32_t svc_sched_clear_owner(uint32_t expected_gen, const char *owner_id)
+{
+    uint32_t i;
+    int32_t removed = 0;
+    int32_t rc = check_active_gen(expected_gen);
+    if (rc != LUMINKIT_OK) return rc;
+    if (!valid_required_str(owner_id, LUMINKIT_OWNER_ID_MAX)) {
+        return LUMINKIT_ERR_ARGUMENT;
+    }
+    for (i = 0u; i < LUMINKIT_MAX_SCHED_JOBS; i++) {
+        if (s_core.sched_jobs[i].used &&
+            luminkit_str_eq(s_core.sched_jobs[i].owner_id, owner_id)) {
+            canopus_memset(&s_core.sched_jobs[i], 0, sizeof(s_core.sched_jobs[i]));
+            removed++;
+        }
+    }
     return removed;
 }
 
@@ -1386,6 +1604,10 @@ static struct luminkit_service_v1 s_service = {
     svc_widget_set_canvas,
     svc_widget_patch_nodes,
     svc_widget_query_metrics,
+    svc_island_publish_ext,
+    svc_sched_upsert,
+    svc_sched_cancel,
+    svc_sched_clear_owner,
 };
 
 /* -------------------------------------------------------------------------- */
@@ -1493,9 +1715,12 @@ int32_t luminkit_core_deactivate(const struct canopus_context_v1 *ctx)
     canopus_memset(s_core.widgets, 0, sizeof(s_core.widgets));
     canopus_memset(s_core.node_pool, 0, sizeof(s_core.node_pool));
     s_core.node_pool_used = 0u;
+    canopus_memset(s_core.draw_pool, 0, sizeof(s_core.draw_pool));
+    s_core.draw_pool_used = 0u;
     canopus_memset(s_core.notifs, 0, sizeof(s_core.notifs));
     canopus_memset(s_core.islands, 0, sizeof(s_core.islands));
     canopus_memset(s_core.tiles, 0, sizeof(s_core.tiles));
+    canopus_memset(s_core.sched_jobs, 0, sizeof(s_core.sched_jobs));
     s_core.active = 0u;
     s_core.bus_ready = 0u;
     s_core.quickapp_bound = 0u;
@@ -1766,4 +1991,38 @@ void luminkit_core_set_bridge_state(uint32_t bus_ready,
     s_core.bus_ready = bus_ready ? 1u : 0u;
     s_core.quickapp_bound = quickapp_bound ? 1u : 0u;
     s_core.quickapp_backend_runtime = quickapp_backend;
+}
+
+uint32_t luminkit_core_read_wall_sec(void)
+{
+    if (s_core.adapter != 0 && s_core.adapter->ops.read_wall_sec != 0) {
+        return s_core.adapter->ops.read_wall_sec(s_core.ctx);
+    }
+    return 0u;
+}
+
+uint16_t luminkit_core_sched_count(void)
+{
+    uint32_t i;
+    uint16_t n = 0u;
+    for (i = 0u; i < LUMINKIT_MAX_SCHED_JOBS; i++) {
+        if (s_core.sched_jobs[i].used) n++;
+    }
+    return n;
+}
+
+int32_t luminkit_core_sched_tick(uint32_t now_utc_sec)
+{
+    uint32_t i;
+    int32_t fired = 0;
+    if (!s_core.active || now_utc_sec == 0u) return 0;
+    for (i = 0u; i < LUMINKIT_MAX_SCHED_JOBS; i++) {
+        if (s_core.sched_jobs[i].used &&
+            s_core.sched_jobs[i].trigger_epoch_sec <= now_utc_sec) {
+            struct lk_sched_slot copy = s_core.sched_jobs[i];
+            canopus_memset(&s_core.sched_jobs[i], 0, sizeof(s_core.sched_jobs[i]));
+            if (fire_sched_slot(&copy) >= 0) fired++;
+        }
+    }
+    return fired;
 }

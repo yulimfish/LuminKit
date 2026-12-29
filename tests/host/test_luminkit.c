@@ -17,6 +17,8 @@
 #include "luminkit_client.h"
 #include "luminkit_config.h"
 #include "luminkit_core.h"
+#include "luminkit_focus_backend.h"
+#include "luminkit_ipc_mailbox.h"
 #include "luminkit_manager_ui.h"
 #include "luminkit_quickapp.h"
 #include "luminkit_target.h"
@@ -1669,6 +1671,450 @@ static void test_widget_draw_rasterizer_and_presets(void)
     luminkit_host_set_target_adapter(0);
 }
 
+static struct {
+    int calls;
+    int remove_before_handle;
+    int remove_calls;
+    int handle_calls;
+    int analyze_calls;
+    int insert_calls;
+    int remove_list_calls;
+    int heap_free_calls;
+    int freed_user_data;
+    int last_scene;
+    uint32_t last_seq;
+    uint8_t last_has_v3;
+    uint8_t last_progress;
+    char last_ticker[64];
+} TF;
+
+static int tf_clock(uint32_t clock_id, void *ts)
+{
+    uint32_t *p = (uint32_t *)ts;
+    (void)clock_id;
+    /* 2026-12-29 12:30:00 UTC -> 20:30:00 UTC+8 */
+    p[0] = 1798547400u;
+    p[1] = 0u;
+    return 0;
+}
+
+static int tf_remove(uint32_t lo, uint32_t hi, uint32_t id)
+{
+    (void)lo; (void)hi; (void)id;
+    TF.remove_calls++;
+    TF.calls++;
+    return 1;
+}
+
+static int tf_handle(const void *nd)
+{
+    const struct luminkit_pb_notify_data *d = (const struct luminkit_pb_notify_data *)nd;
+    if (TF.remove_calls > TF.handle_calls) TF.remove_before_handle = 1;
+    TF.handle_calls++;
+    TF.calls++;
+    TF.last_scene = d->focus_v2.scene;
+    TF.last_seq = d->focus_v2.sequence;
+    TF.last_has_v3 = d->has_focus_v3;
+    TF.last_progress = d->focus_v2.progress;
+    strncpy(TF.last_ticker, d->focus_v2.ticker ? d->focus_v2.ticker : "", 63);
+    return 1;
+}
+
+static uint32_t s_fake_icon_a = 1u;
+static uint32_t s_fake_icon_b = 2u;
+static uint32_t s_fake_user_data = 3u;
+
+static void tf_analyze(void *msg, const void *nd)
+{
+    const struct luminkit_pb_notify_data *d = (const struct luminkit_pb_notify_data *)nd;
+    uint32_t *m = (uint32_t *)msg;
+    TF.analyze_calls++;
+    TF.last_scene = d->focus_v2.scene;
+    /* Verify msg was zeroed by caller before analyze */
+    assert(m[0] == 0u && m[21] == 0u);
+    m[7] = (uint32_t)(uintptr_t)&s_fake_icon_a;
+    m[8] = (uint32_t)(uintptr_t)&s_fake_icon_b;
+    m[21] = (uint32_t)(uintptr_t)&s_fake_user_data;
+}
+
+static void tf_insert(const void *msg)
+{
+    (void)msg;
+    TF.insert_calls++;
+}
+
+static void tf_remove_list(uint32_t lo, uint32_t hi)
+{
+    (void)lo; (void)hi;
+    TF.remove_list_calls++;
+}
+
+static void tf_heap_free(void *ptr)
+{
+    TF.heap_free_calls++;
+    if (ptr == &s_fake_user_data) TF.freed_user_data = 1;
+}
+
+static void test_focus_v2_all_modes_and_helpers(void)
+{
+    char date_buf[16];
+    char utf8_buf[8];
+    char owner_buf[32];
+    uint8_t v8hdr[4];
+    struct luminkit_focus_host_ops ops;
+    struct luminkit_focus_hw_cfg cfg;
+    struct luminkit_island_desc_v1 desc;
+    struct luminkit_island_ext_v1 ext;
+    struct luminkit_island_update_v1 upd;
+    struct canopus_context_v1 ctx;
+
+    /* Pure helpers */
+    assert(luminkit_focus_parse_hex("c52436d") == (uintptr_t)0x0C52436Du);
+    assert(luminkit_focus_parse_hex("bad!") == (uintptr_t)0u);
+    assert(luminkit_focus_compose_uid("com.madan.schedule", 1u) !=
+           luminkit_focus_compose_uid("com.madan.schedule", 2u));
+    assert(luminkit_focus_key_to_uid_num("a") != luminkit_focus_key_to_uid_num("b"));
+
+    /* 32-bit civil_from_days date formatting (UTC+8) */
+    luminkit_focus_format_date(date_buf, 1798547400u, 8 * 3600);
+    assert(strcmp(date_buf, "20261229T203000") == 0);
+    luminkit_focus_format_date(date_buf, 0u, 8 * 3600);
+    assert(strcmp(date_buf, LUMINKIT_FOCUS_FALLBACK_DATE) == 0);
+
+    /* UTF-8 safe truncation: 3-byte Chinese chars must not split mid-codepoint */
+    luminkit_focus_utf8_copy(utf8_buf, sizeof(utf8_buf), "环间日程测试");
+    assert(strcmp(utf8_buf, "环间") == 0); /* 6 bytes + NUL <= 8 */
+
+    /* Owner sanitization rejects path traversal */
+    assert(luminkit_focus_sanitize_owner(owner_buf, sizeof(owner_buf), "com.example.app") == LUMINKIT_OK);
+    assert(strcmp(owner_buf, "com_example_app") == 0);
+    assert(luminkit_focus_sanitize_owner(owner_buf, sizeof(owner_buf), "com..evil") == LUMINKIT_ERR_ARGUMENT);
+    assert(luminkit_focus_sanitize_owner(owner_buf, sizeof(owner_buf), "a/b") == LUMINKIT_ERR_ARGUMENT);
+
+    /* LVGL v8 header for 96x96 must equal 0x0C018005 little-endian */
+    luminkit_focus_encode_lvgl_v8_hdr(v8hdr, 96u, 96u);
+    assert(v8hdr[0] == 0x05u && v8hdr[1] == 0x80u && v8hdr[2] == 0x01u && v8hdr[3] == 0x0Cu);
+
+    /* Mode A: SINGLE_HANDLE (10 Pro / 11 .211) */
+    memset(&TF, 0, sizeof(TF));
+    memset(&ops, 0, sizeof(ops));
+    ops.handle_fn = tf_handle;
+    ops.remove_fn = tf_remove;
+    ops.clock_gettime_fn = tf_clock;
+    luminkit_focus_host_reset();
+    luminkit_focus_host_set_ops(&ops);
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.mode = LUMINKIT_FOCUS_MODE_SINGLE_HANDLE;
+    cfg.scene = 2u;
+    memset(&ctx, 0, sizeof(ctx));
+
+    memset(&desc, 0, sizeof(desc));
+    desc.struct_size = sizeof(desc);
+    desc.owner_id = "com.example.sdk";
+    desc.island_key = "delivery";
+    desc.title = "Order Arriving";
+    desc.subtitle = "200m away";
+    desc.short_text = "2m";
+    desc.template_kind = LUMINKIT_ISLAND_TPL_PROGRESS;
+    desc.accent_rgb = 0x2A5BD7u;
+    desc.progress_permille = 750u;
+
+    memset(&ext, 0, sizeof(ext));
+    ext.struct_size = sizeof(ext);
+    ext.app_name = "SDK Demo";
+    ext.hint_label = "ETA";
+    ext.hint_value = "2m";
+
+    assert(luminkit_focus_backend_attach(&cfg, &ctx, 10, &desc, &ext) == LUMINKIT_OK);
+    assert(TF.remove_before_handle == 1);
+    assert(TF.handle_calls == 1 && TF.last_scene == 2 && TF.last_has_v3 == 0u);
+    assert(TF.last_progress == 75u && strcmp(TF.last_ticker, "2m") == 0);
+
+    memset(&upd, 0, sizeof(upd));
+    upd.struct_size = sizeof(upd);
+    upd.short_text = "1m";
+    upd.progress_permille = 900u;
+    upd.update_mask = LUMINKIT_ISLAND_UPD_PROGRESS;
+    assert(luminkit_focus_backend_refresh(&cfg, &ctx, 10, &upd) == LUMINKIT_OK);
+    assert(TF.handle_calls == 2 && TF.last_progress == 90u && strcmp(TF.last_ticker, "1m") == 0);
+    assert(luminkit_focus_backend_detach(&cfg, &ctx, 10) == LUMINKIT_OK);
+    assert(TF.remove_calls == 3);
+
+    /* Mode B: ANALYZE_INSERT_V9 (Band 10 3.1.33) */
+    memset(&TF, 0, sizeof(TF));
+    memset(&ops, 0, sizeof(ops));
+    ops.analyze_fn = tf_analyze;
+    ops.insert_fn = tf_insert;
+    ops.remove_fn = tf_remove;
+    ops.clock_gettime_fn = tf_clock;
+    luminkit_focus_host_reset();
+    luminkit_focus_host_set_ops(&ops);
+    cfg.mode = LUMINKIT_FOCUS_MODE_ANALYZE_INSERT_V9;
+    cfg.scene = 2u;
+    cfg.void_remove = 1u;
+    assert(luminkit_focus_backend_attach(&cfg, &ctx, 11, &desc, &ext) == LUMINKIT_OK);
+    assert(TF.remove_calls == 1 && TF.analyze_calls == 1 && TF.insert_calls == 1);
+    assert(luminkit_focus_backend_detach(&cfg, &ctx, 11) == LUMINKIT_OK);
+    assert(TF.remove_calls == 2);
+
+    /* Mode C: ANALYZE_INSERT_V8_9P (Band 9 Pro 3.1.190): must NOT free msg[21] */
+    memset(&TF, 0, sizeof(TF));
+    memset(&ops, 0, sizeof(ops));
+    ops.analyze_fn = tf_analyze;
+    ops.insert_fn = tf_insert;
+    ops.remove_list_fn = tf_remove_list;
+    ops.heap_free_fn = tf_heap_free;
+    ops.clock_gettime_fn = tf_clock;
+    luminkit_focus_host_reset();
+    luminkit_focus_host_set_ops(&ops);
+    cfg.mode = LUMINKIT_FOCUS_MODE_ANALYZE_INSERT_V8_9P;
+    cfg.scene = 0u;
+    cfg.is_lvgl_v8 = 1u;
+    assert(luminkit_focus_backend_attach(&cfg, &ctx, 12, &desc, &ext) == LUMINKIT_OK);
+    assert(TF.analyze_calls == 1 && TF.insert_calls == 1 && TF.remove_list_calls == 1);
+    assert(TF.last_scene == 0);
+    assert(TF.heap_free_calls == 2 && TF.freed_user_data == 0);
+    assert(luminkit_focus_backend_detach(&cfg, &ctx, 12) == LUMINKIT_OK);
+    assert(TF.remove_list_calls == 2);
+    luminkit_focus_host_reset();
+}
+
+static void test_scheduler_and_ipc_mailbox(void)
+{
+    struct canopus_context_v1 ctx;
+    struct luminkit_client client;
+    struct luminkit_sched_job_v1 job;
+    char ack[512];
+    int32_t ack_len;
+    const char *req_caps = "{\"v\":1,\"appId\":\"com.test.app\",\"seq\":1,\"op\":\"caps\",\"payload\":{}}";
+    const char *req_notify = "{\"v\":1,\"appId\":\"com.test.app\",\"seq\":2,\"op\":\"notify.post\",\"payload\":{\"tag\":\"n1\",\"title\":\"Hello\",\"body\":\"Normal\",\"vibrate\":true}}";
+    const char *req_island = "{\"v\":1,\"appId\":\"com.test.app\",\"seq\":3,\"op\":\"island.publish\",\"payload\":{\"key\":\"i1\",\"title\":\"Focus\",\"subtitle\":\"Independent\",\"shortText\":\"LIVE\",\"hintLabel\":\"Time\",\"hintValue\":\"20:30\",\"accentColor\":\"#2A5BD7\",\"dryRun\":true}}";
+    const char *req_bad = "{not json";
+
+    fake_reset();
+    luminkit_core_reset_for_test();
+    luminkit_ipc_host_reset();
+    ctx = make_ctx("host-test", 0);
+
+    assert(luminkit_core_activate(&ctx, luminkit_target_get()) == LUMINKIT_OK);
+    assert(luminkit_bus_start(&ctx) == LUMINKIT_OK);
+    assert(luminkit_client_discover(&ctx, &client) == LUMINKIT_OK);
+
+    /* Exact-timestamp scheduler: normal notify job fires only when due */
+    memset(&job, 0, sizeof(job));
+    job.struct_size = sizeof(job);
+    job.owner_id = "com.test.sched";
+    job.job_key = "j1";
+    job.kind = LUMINKIT_SCHED_KIND_NOTIFY;
+    job.trigger_epoch_sec = 2000u;
+    job.title = "Exact Time";
+    job.body = "No lead_min";
+    job.flags = LUMINKIT_NOTIFY_FLAG_VIBRATE;
+    assert(luminkit_sched_upsert(&client, &job) == LUMINKIT_OK);
+    assert(luminkit_core_sched_count() == 1u);
+    assert(luminkit_core_sched_tick(1999u) == 0);
+    assert(F.notify_posts == 0 && F.notify_icon_posts == 0);
+    assert(luminkit_core_sched_tick(2000u) == 1);
+    assert(luminkit_core_sched_count() == 0u);
+    assert((F.notify_posts + F.notify_icon_posts) == 1);
+    assert(strcmp(F.last_notify_title, "Exact Time") == 0);
+
+    /* Cancel removes pending job cleanly */
+    job.job_key = "j2";
+    job.trigger_epoch_sec = 3000u;
+    assert(luminkit_sched_upsert(&client, &job) == LUMINKIT_OK);
+    assert(luminkit_sched_cancel(&client, "com.test.sched", "j2") == LUMINKIT_OK);
+    assert(luminkit_core_sched_count() == 0u);
+
+    /* JSON mailbox IPC: caps, independent normal notify + dry-run island, malformed JSON */
+    ack_len = luminkit_ipc_process_json(req_caps, (uint32_t)strlen(req_caps), ack, sizeof(ack));
+    assert(ack_len > 0 && strstr(ack, "\"ok\":true") != 0 && strstr(ack, "\"abiMinor\":5") != 0);
+
+    ack_len = luminkit_ipc_process_json(req_notify, (uint32_t)strlen(req_notify), ack, sizeof(ack));
+    assert(ack_len > 0 && strstr(ack, "\"ok\":true") != 0);
+
+    ack_len = luminkit_ipc_process_json(req_island, (uint32_t)strlen(req_island), ack, sizeof(ack));
+    assert(ack_len > 0 && strstr(ack, "\"ok\":true") != 0);
+
+    /* Malformed JSON returns structured error without crashing */
+    ack_len = luminkit_ipc_process_json(req_bad, (uint32_t)strlen(req_bad), ack, sizeof(ack));
+    assert(ack_len > 0 && strstr(ack, "\"ok\":false") != 0);
+
+    luminkit_bus_stop(&ctx);
+    assert(luminkit_core_deactivate(&ctx) == LUMINKIT_OK);
+    luminkit_ipc_host_reset();
+}
+
+/* Fake in-memory FS for icon staging & mailbox poll dedup tests */
+struct mem_file {
+    int used;
+    char path[128];
+    uint8_t data[256];
+    uint32_t len;
+    uint32_t pos;
+    uint32_t mtime;
+};
+static struct mem_file s_mfs[12];
+
+static int32_t mfs_open(const struct canopus_context_v1 *ctx, const char *path, uint32_t flags)
+{
+    int i;
+    (void)ctx;
+    for (i = 0; i < 12; i++) {
+        if (s_mfs[i].used && strcmp(s_mfs[i].path, path) == 0) {
+            s_mfs[i].pos = 0u;
+            if ((flags & CANOPUS_FS_TRUNC) != 0u ||
+                ((flags & CANOPUS_FS_WRITE) != 0u && (flags & CANOPUS_FS_APPEND) == 0u)) {
+                s_mfs[i].len = 0u;
+                s_mfs[i].mtime++;
+            }
+            return i + 1;
+        }
+    }
+    if ((flags & (CANOPUS_FS_WRITE | CANOPUS_FS_CREATE)) == 0u) return -2;
+    for (i = 0; i < 12; i++) {
+        if (!s_mfs[i].used) {
+            memset(&s_mfs[i], 0, sizeof(s_mfs[i]));
+            s_mfs[i].used = 1;
+            strncpy(s_mfs[i].path, path, 127);
+            s_mfs[i].mtime = 1u;
+            return i + 1;
+        }
+    }
+    return -12;
+}
+static int32_t mfs_read(const struct canopus_context_v1 *ctx, int32_t fd, void *buf, uint32_t sz)
+{
+    struct mem_file *f;
+    uint32_t rem;
+    uint32_t n;
+    (void)ctx;
+    if (fd <= 0 || fd > 12 || !s_mfs[fd - 1].used) return -2;
+    f = &s_mfs[fd - 1];
+    if (f->pos >= f->len) return 0;
+    rem = f->len - f->pos;
+    n = (sz < rem) ? sz : rem;
+    memcpy(buf, f->data + f->pos, n);
+    f->pos += n;
+    return (int32_t)n;
+}
+static int32_t mfs_write(const struct canopus_context_v1 *ctx, int32_t fd, const void *buf, uint32_t sz)
+{
+    struct mem_file *f;
+    (void)ctx;
+    if (fd <= 0 || fd > 12 || !s_mfs[fd - 1].used) return -2;
+    f = &s_mfs[fd - 1];
+    if (f->len + sz > sizeof(f->data)) return -28;
+    memcpy(f->data + f->len, buf, sz);
+    f->len += sz;
+    return (int32_t)sz;
+}
+static int32_t mfs_close(const struct canopus_context_v1 *ctx, int32_t fd)
+{
+    (void)ctx; (void)fd;
+    return 0;
+}
+static int32_t mfs_stat(const struct canopus_context_v1 *ctx, const char *path, struct canopus_fs_stat *st)
+{
+    int i;
+    (void)ctx;
+    for (i = 0; i < 12; i++) {
+        if (s_mfs[i].used && strcmp(s_mfs[i].path, path) == 0) {
+            st->size = s_mfs[i].len;
+            st->is_dir = 0u;
+            st->mtime = s_mfs[i].mtime;
+            return 0;
+        }
+    }
+    return -2;
+}
+static int32_t mfs_mkdir(const struct canopus_context_v1 *ctx, const char *path)
+{
+    (void)ctx; (void)path;
+    return 0;
+}
+static struct mem_file *mfs_find(const char *path)
+{
+    int i;
+    for (i = 0; i < 12; i++) {
+        if (s_mfs[i].used && strcmp(s_mfs[i].path, path) == 0) return &s_mfs[i];
+    }
+    return 0;
+}
+
+static void test_icon_staging_and_mailbox_poll_dedup(void)
+{
+    struct canopus_context_v1 ctx;
+    struct canopus_fs_obj mfs_obj;
+    struct mem_file *dst;
+    struct mem_file *ack;
+    uint8_t v9_icon[16];
+    const char *req_path = "/data/files/" LUMINKIT_IPC_REQ_FILENAME;
+    const char *ack_path = "/data/files/" LUMINKIT_IPC_ACK_FILENAME;
+    const char *req_json = "{\"v\":1,\"appId\":\"com.dedup.app\",\"seq\":7,\"op\":\"notify.post\",\"payload\":{\"tag\":\"d1\",\"title\":\"Once\",\"body\":\"Dedup\"}}";
+    struct mem_file *src;
+
+    fake_reset();
+    memset(s_mfs, 0, sizeof(s_mfs));
+    memset(&mfs_obj, 0, sizeof(mfs_obj));
+    mfs_obj.open = mfs_open;
+    mfs_obj.read = mfs_read;
+    mfs_obj.write = mfs_write;
+    mfs_obj.close = mfs_close;
+    mfs_obj.stat = mfs_stat;
+    mfs_obj.mkdir = mfs_mkdir;
+
+    luminkit_core_reset_for_test();
+    luminkit_ipc_host_reset();
+    ctx = make_ctx("host-test", 0);
+    ctx.fs = &mfs_obj;
+
+    /* Create fake LVGL v9 96x96 icon (12B header + 4B pixel) */
+    memset(v9_icon, 0, sizeof(v9_icon));
+    v9_icon[0] = 0x19u; v9_icon[1] = 0x10u;
+    v9_icon[4] = 96u; v9_icon[6] = 96u;
+    v9_icon[12] = 0xAAu; v9_icon[13] = 0xBBu; v9_icon[14] = 0xCCu; v9_icon[15] = 0xFFu;
+    s_mfs[0].used = 1;
+    strcpy(s_mfs[0].path, "/data/files/appicon.bin");
+    memcpy(s_mfs[0].data, v9_icon, sizeof(v9_icon));
+    s_mfs[0].len = sizeof(v9_icon);
+    s_mfs[0].mtime = 10u;
+
+    /* Stage icon with LVGL v8 conversion (Band 9 Pro path) */
+    assert(luminkit_focus_stage_icon(&ctx, "com.my.app", "/data/files/appicon.bin", 0, 1u) == LUMINKIT_OK);
+    dst = mfs_find("/data/app/notifications/icon/com_my_app.bin");
+    assert(dst != 0 && dst->len == 8u);
+    assert(dst->data[0] == 0x05u && dst->data[1] == 0x80u && dst->data[2] == 0x01u && dst->data[3] == 0x0Cu);
+    assert(dst->data[4] == 0xAAu && dst->data[7] == 0xFFu);
+
+    /* Mailbox poll + (appId, seq) deduplication + same-dir ACK */
+    assert(luminkit_core_activate(&ctx, luminkit_target_get()) == LUMINKIT_OK);
+    assert(luminkit_ipc_mailbox_start(&ctx) == LUMINKIT_OK);
+
+    src = &s_mfs[5];
+    memset(src, 0, sizeof(*src));
+    src->used = 1;
+    strcpy(src->path, req_path);
+    src->len = (uint32_t)strlen(req_json);
+    memcpy(src->data, req_json, src->len);
+    src->mtime = 20u;
+
+    luminkit_ipc_mailbox_poll(&ctx, 1000u, 0);
+    assert((F.notify_posts + F.notify_icon_posts) == 1);
+    ack = mfs_find(ack_path);
+    assert(ack != 0 && strstr((const char *)ack->data, "\"seq\":7") != 0 && strstr((const char *)ack->data, "\"ok\":true") != 0);
+
+    /* Bump mtime without changing seq -> MUST be deduplicated (no second post) */
+    src->mtime = 21u;
+    luminkit_ipc_mailbox_poll(&ctx, 1002u, 0);
+    assert((F.notify_posts + F.notify_icon_posts) == 1);
+
+    luminkit_ipc_mailbox_stop(&ctx);
+    assert(luminkit_core_deactivate(&ctx) == LUMINKIT_OK);
+    luminkit_ipc_host_reset();
+}
+
 int main(void)
 {
     test_lifecycle_and_target_guard();
@@ -1681,6 +2127,9 @@ int main(void)
     test_widget_layout_solver();
     test_widget_canvas_api_and_patch();
     test_widget_draw_rasterizer_and_presets();
+    test_focus_v2_all_modes_and_helpers();
+    test_scheduler_and_ipc_mailbox();
+    test_icon_staging_and_mailbox_poll_dedup();
     printf("PASS: all LuminKit host tests passed\n");
     return 0;
 }

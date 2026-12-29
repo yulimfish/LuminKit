@@ -716,20 +716,86 @@ static void run_smoke_suite(const struct canopus_context_v1 *ctx, int allow_bus_
         s_last_rc = rc != LUMINKIT_OK ? rc : LUMINKIT_ERR_STATE;
     }
 
-    /* 2. Fail-closed stub check on unimplemented Super Island backend */
+    /* 2. Super Island check: live Focus V2 + scheduler when native, fail-closed stub otherwise */
     total++;
-    canopus_memset(&idesc, 0, sizeof(idesc));
-    idesc.struct_size = sizeof(idesc);
-    idesc.owner_id = DEMO_MODULE_ID;
-    idesc.island_key = "demo_stub_check";
-    idesc.title = "Demo Stub";
-    idesc.template_kind = LUMINKIT_ISLAND_TPL_PILL;
-    idesc.flags = 0u;
-    rc = luminkit_island_publish(&s_client, &idesc);
-    if (rc == LUMINKIT_ERR_NOT_IMPLEMENTED) {
-        pass++;
+    if (caps.island_backend == LUMINKIT_BACKEND_NATIVE) {
+        struct luminkit_island_ext_v1 iext;
+        struct luminkit_sched_job_v1 sjob;
+        int sched_ok = 0;
+
+        canopus_memset(&idesc, 0, sizeof(idesc));
+        idesc.struct_size = sizeof(idesc);
+        idesc.owner_id = DEMO_MODULE_ID;
+        idesc.island_key = "demo_live_focus";
+        idesc.title = "LuminKit Focus";
+        idesc.subtitle = "ABI 1.5 Native";
+        idesc.short_text = "LIVE";
+        idesc.template_kind = LUMINKIT_ISLAND_TPL_PROGRESS;
+        idesc.accent_rgb = 0x2A5BD7u;
+        idesc.progress_permille = 500u;
+        idesc.flags = LUMINKIT_ISLAND_FLAG_EXPANDABLE;
+
+        canopus_memset(&iext, 0, sizeof(iext));
+        iext.struct_size = sizeof(iext);
+        iext.app_name = "LuminKit";
+        iext.hint_label = "ABI";
+        iext.hint_value = "1.5";
+
+        iid = luminkit_island_publish_ext(&s_client, &idesc, &iext);
+        if (iid > 0) {
+            int32_t upd_rc;
+            int32_t dis_rc;
+            canopus_memset(&iupd, 0, sizeof(iupd));
+            iupd.struct_size = sizeof(iupd);
+            iupd.short_text = "DONE";
+            iupd.progress_permille = 900u;
+            iupd.update_mask = LUMINKIT_ISLAND_UPD_PROGRESS;
+            upd_rc = luminkit_island_update(&s_client, iid, &iupd);
+            dis_rc = luminkit_island_dismiss(&s_client, iid);
+
+            canopus_memset(&sjob, 0, sizeof(sjob));
+            sjob.struct_size = sizeof(sjob);
+            sjob.owner_id = DEMO_MODULE_ID;
+            sjob.job_key = "demo_sched";
+            sjob.kind = LUMINKIT_SCHED_KIND_NOTIFY;
+            sjob.trigger_epoch_sec = UINT32_C(0x7FFFFFFF);
+            sjob.title = "Scheduled Check";
+            sjob.body = "Pending exact UTC";
+            if (luminkit_sched_upsert(&s_client, &sjob) == LUMINKIT_OK &&
+                luminkit_sched_cancel(&s_client, DEMO_MODULE_ID, "demo_sched") == LUMINKIT_OK) {
+                sched_ok = 1;
+            }
+
+            if (upd_rc == LUMINKIT_OK && dis_rc == LUMINKIT_OK && sched_ok) {
+                char iline[64];
+                uint32_t ipos = 0u;
+                iline[0] = '\0';
+                append_str(iline, &ipos, sizeof(iline), "LIVE_ISLAND id=");
+                append_u32(iline, &ipos, sizeof(iline), (uint32_t)iid);
+                append_str(iline, &ipos, sizeof(iline), " sched=ok\n");
+                write_probe(ctx, iline);
+                pass++;
+            } else {
+                s_last_rc = (upd_rc != LUMINKIT_OK) ? upd_rc :
+                            (dis_rc != LUMINKIT_OK) ? dis_rc : LUMINKIT_ERR_STATE;
+            }
+        } else {
+            s_last_rc = iid;
+        }
     } else {
-        s_last_rc = rc;
+        canopus_memset(&idesc, 0, sizeof(idesc));
+        idesc.struct_size = sizeof(idesc);
+        idesc.owner_id = DEMO_MODULE_ID;
+        idesc.island_key = "demo_stub_check";
+        idesc.title = "Demo Stub";
+        idesc.template_kind = LUMINKIT_ISLAND_TPL_PILL;
+        idesc.flags = 0u;
+        rc = luminkit_island_publish(&s_client, &idesc);
+        if (rc == LUMINKIT_ERR_NOT_IMPLEMENTED || rc == LUMINKIT_ERR_UNSUPPORTED) {
+            pass++;
+        } else {
+            s_last_rc = rc;
+        }
     }
 
     /* 3. Widget dry-run full lifecycle: register -> update -> unregister */

@@ -155,6 +155,12 @@ int32_t luminkit_stub_open_page(const struct canopus_context_v1 *ctx,
 #include "../targets/xiaomi-band-11-4.100.211/adapter.c"
 #elif defined(LUMINKIT_TARGET_Q66_230) && LUMINKIT_TARGET_Q66_230
 #include "../targets/xiaomi-band-11-4.100.230/adapter.c"
+#elif defined(LUMINKIT_TARGET_BAND10_33) && LUMINKIT_TARGET_BAND10_33
+#include "../targets/xiaomi-band-10-3.1.33/adapter.c"
+#elif defined(LUMINKIT_TARGET_BAND10_28) && LUMINKIT_TARGET_BAND10_28
+#include "../targets/xiaomi-band-10-3.1.28/adapter.c"
+#elif defined(LUMINKIT_TARGET_BAND9P_190) && LUMINKIT_TARGET_BAND9P_190
+#include "../targets/xiaomi-band-9-pro-3.1.190/adapter.c"
 #elif defined(LUMINKIT_HOST_TEST)
 static const struct luminkit_target_adapter *s_host_override = 0;
 
@@ -200,6 +206,8 @@ static const struct luminkit_target_adapter s_host_default_adapter = {
         luminkit_stub_open_page,
         0,
         0,
+        0,
+        0,
     },
 };
 
@@ -208,5 +216,5 @@ const struct luminkit_target_adapter *luminkit_target_get(void)
     return s_host_override != 0 ? s_host_override : &s_host_default_adapter;
 }
 #else
-#error "LuminKit requires an exact target macro (LUMINKIT_TARGET_P67_043 / Q66_211 / Q66_230)"
+#error "LuminKit requires an exact target macro (LUMINKIT_TARGET_P67_043 / Q66_211 / Q66_230 / BAND10_33 / BAND10_28 / BAND9P_190)"
 #endif

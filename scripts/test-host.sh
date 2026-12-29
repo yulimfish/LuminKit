@@ -28,6 +28,8 @@ fi
     "$ROOT/src/target_adapter.c" \
     "$ROOT/src/widget_layout.c" \
     "$ROOT/src/widget_draw.c" \
+    "$ROOT/src/focus_backend.c" \
+    "$ROOT/src/ipc_mailbox.c" \
     "$SDK/runtime/control/canopus_control.c" \
     "$SDK/runtime/ui/canopus_ui.c" \
     "$ROOT/tests/host/test_luminkit.c" \

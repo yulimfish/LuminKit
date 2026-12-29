@@ -12,6 +12,7 @@
 #include "luminkit_abi.h"
 #include "luminkit_bus.h"
 #include "luminkit_core.h"
+#include "luminkit_ipc_mailbox.h"
 #include "luminkit_manager_ui.h"
 #include "luminkit_quickapp.h"
 #include "luminkit_target.h"
@@ -60,6 +61,9 @@ static int32_t luminkit_activate(const struct canopus_context_v1 *ctx)
     /* Register Manager-only configuration page (no launcher icon). */
     (void)luminkit_manager_ui_register(ctx);
 
+    /* Start layered QuickApp JSON mailbox bridge + exact-timestamp scheduler pump. */
+    (void)luminkit_ipc_mailbox_start(ctx);
+
     /* Announce readiness only after bus, QuickApp probe, bridge state, and
      * Manager UI are initialized so synchronous luminkit/ready callbacks see
      * accurate capabilities (including LUMINKIT_CAP_BUS_DISCOVERY). */
@@ -75,6 +79,7 @@ static int32_t luminkit_activate(const struct canopus_context_v1 *ctx)
 static int32_t luminkit_deactivate(const struct canopus_context_v1 *ctx)
 {
     luminkit_probe_log(ctx, "deactivating");
+    luminkit_ipc_mailbox_stop(ctx);
     luminkit_manager_ui_unregister(ctx);
     luminkit_quickapp_stop(ctx);
     luminkit_bus_stop(ctx);

@@ -24,9 +24,57 @@
 #include "canopus_memory.h"
 #include "canopus_target_config.h"
 #include "luminkit_core.h"
+#include "luminkit_focus_backend.h"
 #include "luminkit_target.h"
 #include "luminkit_widget_layout.h"
 #include "luminkit_widget_draw.h"
+
+static const struct luminkit_focus_hw_cfg s_p67_043_focus_cfg = {
+    LUMINKIT_FOCUS_MODE_SINGLE_HANDLE,
+    2u, /* scene=2: 3-zone ticket template + Super Island */
+    0u, /* LVGL v9 icons */
+    0u, /* remove_message returns int */
+    "c52436d", /* handle_focus_msg_separately */
+    "ca9abbd", /* lvx_notification_remove_message */
+    0,
+    0,
+    0,
+    "c201fe1", /* clock_gettime */
+};
+
+static int32_t p67_043_island_attach(const struct canopus_context_v1 *ctx,
+                                     int32_t island_id,
+                                     const struct luminkit_island_desc_v1 *desc)
+{
+    return luminkit_focus_backend_attach(&s_p67_043_focus_cfg, ctx, island_id, desc, 0);
+}
+
+static int32_t p67_043_island_attach_ext(const struct canopus_context_v1 *ctx,
+                                         int32_t island_id,
+                                         const struct luminkit_island_desc_v1 *desc,
+                                         const struct luminkit_island_ext_v1 *ext)
+{
+    return luminkit_focus_backend_attach(&s_p67_043_focus_cfg, ctx, island_id, desc, ext);
+}
+
+static int32_t p67_043_island_refresh(const struct canopus_context_v1 *ctx,
+                                      int32_t island_id,
+                                      const struct luminkit_island_update_v1 *upd)
+{
+    return luminkit_focus_backend_refresh(&s_p67_043_focus_cfg, ctx, island_id, upd);
+}
+
+static int32_t p67_043_island_detach(const struct canopus_context_v1 *ctx,
+                                     int32_t island_id)
+{
+    return luminkit_focus_backend_detach(&s_p67_043_focus_cfg, ctx, island_id);
+}
+
+static uint32_t p67_043_read_wall_sec(const struct canopus_context_v1 *ctx)
+{
+    (void)ctx;
+    return luminkit_focus_read_wall_sec(&s_p67_043_focus_cfg);
+}
 
 #define P67_043_CC_ROOT_PTR_ADDR       UINT32_C(0x2010FE50)
 #define P67_043_CC_EDIT_MODE_ADDR      UINT32_C(0x2010FE6C)
@@ -1518,6 +1566,7 @@ static int32_t p67_043_widget_canvas_sync(const struct canopus_context_v1 *ctx,
 
 static int32_t p67_043_on_activate(const struct canopus_context_v1 *ctx)
 {
+    luminkit_focus_backend_reset();
     canopus_memset(&s_p67_cc, 0, sizeof(s_p67_cc));
     canopus_memset(&s_p67_w, 0, sizeof(s_p67_w));
     s_p67_cc.canopus_timer_id = -1;
@@ -1577,6 +1626,7 @@ static int32_t p67_043_on_deactivate(const struct canopus_context_v1 *ctx)
     canopus_memset(&s_p67_cc, 0, sizeof(s_p67_cc));
     canopus_memset(&s_p67_w, 0, sizeof(s_p67_w));
     s_p67_cc.canopus_timer_id = -1;
+    luminkit_focus_backend_reset();
     return LUMINKIT_OK;
 }
 
@@ -1738,7 +1788,7 @@ static const struct luminkit_target_adapter s_p67_043_adapter = {
         "519307675665e4866d722a8119a98589c397b614ac3294cb87bfc86de45756ec",
         LUMINKIT_BACKEND_NATIVE,   /* widget: native p67 Widget Deck backend */
         LUMINKIT_BACKEND_BASELINE, /* notification: Canopus ctx->notify baseline */
-        LUMINKIT_BACKEND_STUB,     /* super_island: API ready, firmware hook pending */
+        LUMINKIT_BACKEND_NATIVE,   /* super_island: native Focus V2 (scene=2) */
         LUMINKIT_BACKEND_NATIVE,   /* quick_tile: native p67 Control Center backend */
         LUMINKIT_BACKEND_STUB,     /* quickapp: ADR-CAN-014 svc available on .043 */
         0u,
@@ -1758,9 +1808,9 @@ static const struct luminkit_target_adapter s_p67_043_adapter = {
         p67_043_widget_canvas_sync,
         luminkit_target_baseline_notify_dispatch,
         luminkit_stub_notify_revoke,
-        luminkit_stub_island_attach,
-        luminkit_stub_island_refresh,
-        luminkit_stub_island_detach,
+        p67_043_island_attach,
+        p67_043_island_refresh,
+        p67_043_island_detach,
         p67_043_tile_attach,
         p67_043_tile_refresh,
         p67_043_tile_state_sync,
@@ -1768,6 +1818,8 @@ static const struct luminkit_target_adapter s_p67_043_adapter = {
         p67_043_open_page,
         p67_043_quickapp_probe,
         p67_043_quickapp_bind,
+        p67_043_island_attach_ext,
+        p67_043_read_wall_sec,
     },
 };
 
