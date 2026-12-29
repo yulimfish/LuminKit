@@ -17,7 +17,7 @@
 | Manager Config UI (`ctx->ui->set_entry`, no launcher app) | `READY` | Registered via `ctx->ui->set_entry`, persisted via `ctx->kv` (`flags = 0`) |
 | Widgets (`widget`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 10 Pro Widget Deck (`s_widget_root @ 0x201100E0`, `s_widget_list @ 0x201100DC`, `deck_width = 326px`), supporting template cards (`COMPACT`/`MEDIUM`/`LARGE`) and **ABI 1.3 free-form declarative canvases** (`COLUMN`/`ROW`/`GRID`/`ABSOLUTE` layouts, `BOX`/`LABEL`/`IMAGE`/`BAR`/`BUTTON`, per-node actions, and live `luminkit_widget_patch_nodes()`) using allowlisted `FW_LVX_CONTENT_CREATE` objects |
 | Notifications (`notification`) | `LUMINKIT_BACKEND_BASELINE` | Delegated to Canopus `ctx->notify` (`FW_NOTIFICATION_INSERT`); rich cancel stubbed |
-| Super Island (`super_island`) | `LUMINKIT_BACKEND_STUB` | Slot registry & ABI ready; firmware hook pending (`LUMINKIT_ERR_NOT_IMPLEMENTED`) |
+| Super Island (`super_island`) | `LUMINKIT_BACKEND_NATIVE` | Native Focus V2 (`scene=2`, `handle_focus_msg_separately @ 0x0C52436D`, `lvx_notification_remove_message @ 0x0CA9ABBD`); host-tested, Mirage/hardware re-check pending |
 | Control Center Quick Tiles (`quick_tile`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 10 Pro Control Center injection (`s_cc_root @ 0x2010FE50`, `s_edit_mode @ 0x2010FE6C`), mounts 2-column `156x128` (`r=36`) grid preserving stock 9-tile Edit Mode invariant, supports toggle ON/OFF, long-press page entry, and single-click page entry (`FW_ACTIVITY_NAVIGATE`) |
 | QuickApp Bridge (`@app-module/luminkit`) | `LUMINKIT_BACKEND_STUB` | `p67` `.043` Canopus Supervisor exposes `CANOPUS_SVC_QUICKAPP` (ADR-CAN-014); exact ferry `FeatureDescription` binding is next |
 

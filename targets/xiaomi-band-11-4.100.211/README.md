@@ -17,7 +17,7 @@
 | Manager Config UI (`ctx->ui->set_entry`, no launcher app) | `READY` | Registered via `ctx->ui->set_entry`, persisted via `ctx->kv` (`flags = 0`) |
 | Widgets (`widget`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 11 Home Tileview widget page (`s_home_tileview @ 0x200C61A4`, `deck_width = 196px`) inserted at `pages[1]` (1 swipe left from Watchface), supporting template cards (`COMPACT`/`MEDIUM`/`LARGE`) and **ABI 1.3 free-form declarative canvases** (`COLUMN`/`ROW`/`GRID`/`ABSOLUTE`, `BOX`/`LABEL`/`IMAGE`/`BAR`/`BUTTON`, per-node actions, live `luminkit_widget_patch_nodes()`) |
 | Notifications (`notification`) | `LUMINKIT_BACKEND_BASELINE` | Delegated to Canopus `ctx->notify` (`FW_NOTIFICATION_INSERT`); rich cancel stubbed |
-| Super Island (`super_island`) | `LUMINKIT_BACKEND_STUB` | Slot registry & ABI ready; firmware hook pending (`LUMINKIT_ERR_NOT_IMPLEMENTED`) |
+| Super Island (`super_island`) | `LUMINKIT_BACKEND_NATIVE` | Native Focus V2 (`scene=2`, `handle_focus_msg_separately @ 0x0C5594C5`, `lvx_notification_remove_message @ 0x0C8FBC61`, OS 4 `+0x140` zeroed); host-tested, Mirage/hardware re-check pending |
 | Control Center Quick Tiles (`quick_tile`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 11 Control Center injection (`s_ctrl_ctx @ 0x200C5C2C` -> `tile_btns[0] + 0x54` -> `parent + 0x04`), supports toggle ON/OFF, long-press page entry, and single-click page entry (`FW_ACTIVITY_NAVIGATE`) |
 | QuickApp Bridge (`@app-module/luminkit`) | `LUMINKIT_BACKEND_UNSUPPORTED` | Upstream Canopus ADR-CAN-014 (`CANOPUS_SVC_QUICKAPP`) is not yet implemented for Band 11 (`q66`) |
 

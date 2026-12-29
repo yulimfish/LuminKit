@@ -1,6 +1,7 @@
-# LuminKit QuickApp Demo Skeleton (`@app-module/luminkit`)
+# LuminKit QuickApp Demo (`demo/quickapp-demo`)
 
-This directory holds the reference QuickApp consumer contract demonstrating how a Vela QuickApp will call LuminKit once the exact-target QuickApp Feature bridge (`ADR-CAN-014`) is bound.
+Minimal Vela QuickApp example demonstrating the universal dual-transport SDK ([`sdk/quickapp/luminkit-sdk.js`](../../sdk/quickapp/luminkit-sdk.js)):
 
-- Current status: **Specification & sample consumer** (the `.043` adapter detects `CANOPUS_SVC_QUICKAPP`, while the exact ferry `FeatureDescription` binding is tracked as the next milestone in `HANDOFF.md`).
-- Full JS API schema: see [`docs/quickapp-api.md`](../../docs/quickapp-api.md).
+- Automatically uses `@app-module/luminkit` (Canopus ADR-CAN-014) when available.
+- Automatically falls back to the fixed single-file JSON mailbox (`internal://files/luminkit_ipc_req.json` + `luminkit_ipc_ack.json`) on firmwares without native QuickApp Feature dispatch (Band 9 Pro, Band 10, Band 11).
+- Calls `notification.post()` and `superIsland.publish()` independently with no mutual exclusion or business restrictions.

@@ -94,6 +94,13 @@ struct luminkit_target_ops {
     int32_t (*quickapp_probe)(const struct canopus_context_v1 *ctx,
                               uint8_t *out_backend_state);
     int32_t (*quickapp_bind)(const struct canopus_context_v1 *ctx);
+
+    /* Optional ABI 1.4 Focus V2 extended attach and wall-clock reader. */
+    int32_t (*island_attach_ext)(const struct canopus_context_v1 *ctx,
+                                 int32_t island_id,
+                                 const struct luminkit_island_desc_v1 *desc,
+                                 const struct luminkit_island_ext_v1 *ext);
+    uint32_t (*read_wall_sec)(const struct canopus_context_v1 *ctx);
 };
 
 struct luminkit_target_adapter {

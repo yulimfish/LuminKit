@@ -3,39 +3,71 @@
     <text class="title">LuminKit QuickApp Demo</text>
     <text class="status">{{ statusText }}</text>
     <input class="btn" type="button" value="Query Caps" onclick="onQueryCaps" />
-    <input class="btn" type="button" value="Post Notify" onclick="onPostNotify" />
+    <input class="btn" type="button" value="Normal Notify" onclick="onPostNotify" />
+    <input class="btn" type="button" value="Focus Island" onclick="onPublishIsland" />
+    <input class="btn" type="button" value="Dismiss Island" onclick="onDismissIsland" />
   </div>
 </template>
 
 <script>
-// Imported via Canopus ADR-CAN-014 native Feature dispatch once bound on target.
-const luminkit = typeof $app_require$ === 'function'
-  ? $app_require$('@app-module/luminkit')
-  : null;
+// Copy sdk/quickapp/luminkit-sdk.js into your QuickApp project and import it.
+const { createClient } = require('../../../sdk/quickapp/luminkit-sdk.js');
+
+const lk = createClient({
+  appId: 'com.example.luminkitdemo',
+  appName: 'LuminKit Demo'
+});
 
 export default {
   private: {
-    statusText: 'Idle'
+    statusText: 'Transport: ' + lk.getTransport(),
+    lastIslandId: 0
   },
   onQueryCaps() {
-    if (!luminkit) {
-      this.statusText = 'LuminKit Feature unavailable on this firmware';
-      return;
-    }
-    const caps = luminkit.getCapabilities();
-    this.statusText = `${caps.targetId} ABI ${caps.abiMajor}.${caps.abiMinor}`;
+    lk.getCapabilities({
+      success: (caps) => {
+        this.statusText = `${caps.targetId} ABI ${caps.abiMajor}.${caps.abiMinor}`;
+      },
+      fail: (err, code) => {
+        this.statusText = `Error ${code}: ${err}`;
+      }
+    });
   },
   onPostNotify() {
-    if (!luminkit) {
-      this.statusText = 'LuminKit Feature unavailable';
-      return;
-    }
-    luminkit.notification.post({
+    lk.notification.post({
       tag: 'qa_demo',
-      title: 'QuickApp via LuminKit',
-      body: 'Hello from QuickApp consumer',
-      vibrate: false,
-      success: (res) => { this.statusText = `Posted #${res.id}`; },
+      title: 'Normal Notification',
+      body: 'Sent via LuminKit SDK',
+      vibrate: true,
+      success: (res) => { this.statusText = `Notify #${res.id}`; },
+      fail: (err, code) => { this.statusText = `Error ${code}: ${err}`; }
+    });
+  },
+  onPublishIsland() {
+    lk.superIsland.publish({
+      key: 'qa_focus',
+      title: 'Focus Demo',
+      subtitle: 'Independent from normal notify',
+      shortText: 'LIVE',
+      hintLabel: 'Status',
+      hintValue: '12:30',
+      accentColor: 0x2A5BD7,
+      vibrate: true,
+      success: (res) => {
+        this.lastIslandId = res.id;
+        this.statusText = `Island #${res.id}`;
+      },
+      fail: (err, code) => { this.statusText = `Error ${code}: ${err}`; }
+    });
+  },
+  onDismissIsland() {
+    if (!this.lastIslandId) return;
+    lk.superIsland.dismiss({
+      id: this.lastIslandId,
+      success: () => {
+        this.lastIslandId = 0;
+        this.statusText = 'Island dismissed';
+      },
       fail: (err, code) => { this.statusText = `Error ${code}: ${err}`; }
     });
   }

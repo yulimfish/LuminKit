@@ -77,6 +77,8 @@ static const struct luminkit_target_adapter s_q66_230_adapter = {
         q66_open_page,
         q66_230_quickapp_probe,
         q66_230_quickapp_bind,
+        0,
+        0,
     },
 };
 

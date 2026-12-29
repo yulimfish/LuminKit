@@ -67,6 +67,11 @@ void luminkit_core_set_bridge_state(uint32_t bus_ready,
                                     uint32_t quickapp_bound,
                                     uint8_t quickapp_backend);
 
+/* Optional ABI 1.4 exact-timestamp scheduler tick & wall-clock helper. */
+uint32_t luminkit_core_read_wall_sec(void);
+int32_t luminkit_core_sched_tick(uint32_t now_utc_sec);
+uint16_t luminkit_core_sched_count(void);
+
 /* Bounded diagnostic probe logger (no-op unless probe_log_enabled == 1). */
 void luminkit_probe_log(const struct canopus_context_v1 *ctx, const char *line);
 

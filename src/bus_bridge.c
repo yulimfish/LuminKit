@@ -168,6 +168,33 @@ static void on_cmd(const struct canopus_context_v1 *ctx,
         rc = svc->widget_query_metrics(
             gen, (struct luminkit_widget_metrics_v1 *)msg->out_data);
         break;
+    case LUMINKIT_CMD_ISLAND_PUBLISH_EXT: {
+        const struct luminkit_island_ext_req_v1 *ereq =
+            (const struct luminkit_island_ext_req_v1 *)msg->in_data;
+        if (ereq == 0 || ereq->struct_size < sizeof(*ereq)) {
+            rc = LUMINKIT_ERR_ARGUMENT;
+        } else {
+            rc = svc->island_publish_ext(gen, ereq->desc, ereq->ext);
+        }
+        break;
+    }
+    case LUMINKIT_CMD_SCHED_UPSERT:
+        rc = svc->sched_upsert(
+            gen, (const struct luminkit_sched_job_v1 *)msg->in_data);
+        break;
+    case LUMINKIT_CMD_SCHED_CANCEL: {
+        const struct luminkit_sched_cancel_req_v1 *creq =
+            (const struct luminkit_sched_cancel_req_v1 *)msg->in_data;
+        if (creq == 0 || creq->struct_size < sizeof(*creq)) {
+            rc = LUMINKIT_ERR_ARGUMENT;
+        } else {
+            rc = svc->sched_cancel(gen, creq->owner_id, creq->job_key);
+        }
+        break;
+    }
+    case LUMINKIT_CMD_SCHED_CLEAR_OWNER:
+        rc = svc->sched_clear_owner(gen, (const char *)msg->in_data);
+        break;
     default:
         rc = LUMINKIT_ERR_ARGUMENT;
         break;

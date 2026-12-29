@@ -28,7 +28,7 @@ extern "C" {
 /* -------------------------------------------------------------------------- */
 
 #define LUMINKIT_ABI_MAJOR 1u
-#define LUMINKIT_ABI_MINOR 3u
+#define LUMINKIT_ABI_MINOR 4u
 
 #define LUMINKIT_MAGIC_SERVICE       UINT32_C(0x314B4D4C) /* "LMK1" */
 #define LUMINKIT_MAGIC_DISCOVER      UINT32_C(0x444B4D4C) /* "LMKD" */
@@ -82,6 +82,7 @@ extern "C" {
 #define LUMINKIT_MAX_ISLANDS           8u
 #define LUMINKIT_MAX_TILES             16u
 #define LUMINKIT_MAX_NOTIFS            16u
+#define LUMINKIT_MAX_SCHED_JOBS        16u
 #define LUMINKIT_WIDGET_MAX_NODES      16u
 #define LUMINKIT_WIDGET_NODE_POOL_MAX  48u
 #define LUMINKIT_WIDGET_NODE_TEXT_MAX  96u
@@ -439,6 +440,7 @@ enum luminkit_island_event {
 #define LUMINKIT_ISLAND_FLAG_PINNED       (1u << 1)
 #define LUMINKIT_ISLAND_FLAG_AUTO_DISMISS (1u << 2)
 #define LUMINKIT_ISLAND_FLAG_DRY_RUN      (1u << 3)
+#define LUMINKIT_ISLAND_FLAG_VIBRATE      (1u << 4) /* ABI 1.4: trigger haptic alert on publish */
 
 typedef void (*luminkit_island_event_cb_t)(int32_t island_id,
                                            uint32_t event_kind,
@@ -477,6 +479,41 @@ struct luminkit_island_update_v1 {
 #define LUMINKIT_ISLAND_UPD_ACCENT   (1u << 0)
 #define LUMINKIT_ISLAND_UPD_PROGRESS (1u << 1)
 #define LUMINKIT_ISLAND_UPD_TTL      (1u << 2)
+
+/* Added in ABI 1.4: optional extended Focus V2 metadata & dynamic small icon. */
+struct luminkit_island_ext_v1 {
+    uint32_t struct_size;
+    const char *app_name;        /* optional display name for focus notification */
+    const char *hint_label;      /* optional 3-zone card hint small label */
+    const char *hint_value;      /* optional 3-zone card hint highlighted value */
+    const char *small_icon_path; /* optional 48x48 LVGL .bin path */
+};
+
+/* Added in ABI 1.4: optional exact-timestamp scheduled notification/focus job.
+ * Zero business policy: fires the exact requested kind at trigger_epoch_sec. */
+enum luminkit_sched_kind {
+    LUMINKIT_SCHED_KIND_NOTIFY = 1u,
+    LUMINKIT_SCHED_KIND_ISLAND = 2u,
+};
+
+struct luminkit_sched_job_v1 {
+    uint32_t struct_size;
+    const char *owner_id;        /* required */
+    const char *job_key;         /* required, unique per owner_id */
+    uint32_t kind;               /* enum luminkit_sched_kind */
+    uint32_t trigger_epoch_sec;  /* exact UTC Unix seconds (0 = fire immediately) */
+    const char *title;           /* required */
+    const char *body;            /* body (notify) or subtitle (island) */
+    const char *short_text;      /* optional island ticker text */
+    const char *app_name;        /* optional island app display name */
+    const char *hint_label;      /* optional island hint label */
+    const char *hint_value;      /* optional island hint value */
+    const char *icon_path;       /* optional large/normal icon .bin path */
+    const char *small_icon_path; /* optional small 48x48 island icon .bin path */
+    uint32_t accent_rgb;         /* 0x00RRGGBB (island) */
+    uint32_t priority;           /* priority (notify/island) */
+    uint32_t flags;              /* LUMINKIT_NOTIFY_FLAG_* or LUMINKIT_ISLAND_FLAG_* */
+};
 
 /* -------------------------------------------------------------------------- */
 /* Domain 4: Control Center Quick Tile (控制中心快捷按钮)                      */
@@ -597,6 +634,18 @@ struct luminkit_service_v1 {
                                   const struct luminkit_widget_patch_v1 *patch);
     int32_t (*widget_query_metrics)(uint32_t expected_gen,
                                     struct luminkit_widget_metrics_v1 *out_metrics);
+
+    /* Added in ABI 1.4: extended Focus V2 metadata & exact-timestamp scheduler. */
+    int32_t (*island_publish_ext)(uint32_t expected_gen,
+                                  const struct luminkit_island_desc_v1 *desc,
+                                  const struct luminkit_island_ext_v1 *ext);
+    int32_t (*sched_upsert)(uint32_t expected_gen,
+                            const struct luminkit_sched_job_v1 *job);
+    int32_t (*sched_cancel)(uint32_t expected_gen,
+                            const char *owner_id,
+                            const char *job_key);
+    int32_t (*sched_clear_owner)(uint32_t expected_gen,
+                                 const char *owner_id);
 };
 
 struct luminkit_page_req_v1 {
@@ -670,6 +719,23 @@ enum luminkit_cmd_op {
     LUMINKIT_CMD_WIDGET_SET_CANVAS  = 17u,
     LUMINKIT_CMD_WIDGET_PATCH_NODES = 18u,
     LUMINKIT_CMD_WIDGET_METRICS     = 19u,
+    /* Added in ABI 1.4 */
+    LUMINKIT_CMD_ISLAND_PUBLISH_EXT = 20u,
+    LUMINKIT_CMD_SCHED_UPSERT       = 21u,
+    LUMINKIT_CMD_SCHED_CANCEL       = 22u,
+    LUMINKIT_CMD_SCHED_CLEAR_OWNER  = 23u,
+};
+
+struct luminkit_island_ext_req_v1 {
+    uint32_t struct_size;
+    const struct luminkit_island_desc_v1 *desc;
+    const struct luminkit_island_ext_v1 *ext;
+};
+
+struct luminkit_sched_cancel_req_v1 {
+    uint32_t struct_size;
+    const char *owner_id;
+    const char *job_key;
 };
 
 struct luminkit_cmd_reply_v1 {

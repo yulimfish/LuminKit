@@ -6,7 +6,17 @@
 
 ## Latest Handoff Entry
 
-- **Date**: 2026-12-29 (Wave 2B — Free-Form Declarative Widget Canvas & Node Layout Engine, ABI 1.3)
+- **Date**: 2026-12-29 (Branch `feat/notification-focus-sdk` — Universal Notification & Focus V2 SDK, ABI 1.4)
+- **Milestone**:
+  1. Integrated shared native **Focus V2 / Super Island** backend (`include/luminkit_focus_backend.h`, `src/focus_backend.c`) with zero embedded icons, zero business restrictions (no `lead_min`, no normal-vs-focus mutual exclusion), pure 32-bit date formatting, runtime hex address parsing, and dynamic multi-app icon staging (with automatic LVGL v9 -> v8 4B header conversion on Band 9 Pro).
+  2. Wired native Focus V2 into `xiaomi-band-10-pro-3.101.043` (Mode A, `scene=2`), `xiaomi-band-11-4.100.211` (Mode A, `scene=2`, OS4 `+0x140` zeroed), and added new targets `xiaomi-band-10-3.1.33` (Mode B, combined `memset(88B)->analyze->insert`), `xiaomi-band-10-3.1.28` (baseline notify only, fail-closed focus), and `xiaomi-band-9-pro-3.1.190` (Mode C, `scene=0`, `heap_free` on `msg[7..8]` only). Kept `xiaomi-band-11-4.100.230` `super_island` strictly fail-closed (`LUMINKIT_BACKEND_STUB`).
+  3. Extended ABI backward-compatibly to **v1.4** (`LUMINKIT_ISLAND_FLAG_VIBRATE`, `luminkit_island_ext_v1`, `island_publish_ext`, optional exact-timestamp scheduler `sched_upsert` / `sched_cancel` / `sched_clear_owner`, bus ops `20..23`).
+  4. Added layered lightweight **QuickApp JSON mailbox IPC bridge** (`include/luminkit_ipc_mailbox.h`, `src/ipc_mailbox.c`: 2s `stat`-gated fast poll + 30s directory discovery + `(appId, seq)` dedup + same-dir ACK), dual-transport JS SDK (`sdk/quickapp/luminkit-sdk.js`), updated `demo/quickapp-demo`, and added generic icon converter (`scripts/make_notify_icon.py`).
+- **Verification Status**: Host unit tests and target cross-compilation verified; Mirage emulator and physical hardware checks for the new Focus V2 & mailbox IPC paths remain `NOT_PROBED`.
+
+---
+
+## Previous Entry (Wave 2B — Free-Form Declarative Widget Canvas & Node Layout Engine, ABI 1.3)
 - **Milestone**:
   1. Upgraded LuminKit ABI to **v1.3** (`include/luminkit_abi.h`, `include/luminkit_client.h`, [`include/luminkit_widget_dsl.h`](include/luminkit_widget_dsl.h)), giving creators full freedom to construct custom widget cards (custom width/height in px/`%`/`AUTO`, radius, border, background, padding, inline 2-up deck packing) and arbitrarily compose child nodes via nested `BOX` containers (`ABSOLUTE` 9-point anchors, `COLUMN`, `ROW`, `GRID` 1..6 cols), 5 primitives (`BOX`, `LABEL`, `IMAGE`, `BAR`, `BUTTON`), per-node `click_action` / `long_press_action` dispatch, live `luminkit_widget_patch_nodes()` updates, and `luminkit_widget_query_metrics()`.
   2. Implemented [`include/luminkit_widget_layout.h`](include/luminkit_widget_layout.h) and [`src/widget_layout.c`](src/widget_layout.c) + 48-node compact-on-free shared pool in `src/core.c` and bus ops `17`–`19` in `src/bus_bridge.c`.
