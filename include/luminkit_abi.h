@@ -146,6 +146,9 @@ enum luminkit_widget_layout {
 #define LUMINKIT_WIDGET_FLAG_AUTO_REFRESH  (1u << 1)
 #define LUMINKIT_WIDGET_FLAG_DRY_RUN       (1u << 2) /* register slot without invoking firmware UI hook */
 
+#define LUMINKIT_WIDGET_ACTION_CLICK       0u
+#define LUMINKIT_WIDGET_ACTION_LONG_PRESS  1u
+
 typedef void (*luminkit_widget_action_cb_t)(int32_t widget_id,
                                             uint32_t action_code,
                                             void *user_data);

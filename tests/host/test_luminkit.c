@@ -1156,6 +1156,145 @@ static void test_native_quick_tile_and_open_page(void)
     luminkit_host_set_target_adapter(0);
 }
 
+static struct {
+    int attach_calls;
+    int refresh_calls;
+    int detach_calls;
+    int action_calls;
+    uint32_t last_action_code;
+    int32_t last_widget_id;
+} W;
+
+static int32_t mock_widget_attach(const struct canopus_context_v1 *ctx,
+                                  int32_t widget_id,
+                                  const struct luminkit_widget_desc_v1 *desc)
+{
+    (void)ctx;
+    (void)desc;
+    W.attach_calls++;
+    W.last_widget_id = widget_id;
+    return LUMINKIT_OK;
+}
+
+static int32_t mock_widget_refresh(const struct canopus_context_v1 *ctx,
+                                   int32_t widget_id,
+                                   const struct luminkit_widget_update_v1 *upd)
+{
+    (void)ctx;
+    (void)upd;
+    W.refresh_calls++;
+    W.last_widget_id = widget_id;
+    return LUMINKIT_OK;
+}
+
+static int32_t mock_widget_detach(const struct canopus_context_v1 *ctx,
+                                  int32_t widget_id)
+{
+    (void)ctx;
+    W.detach_calls++;
+    W.last_widget_id = widget_id;
+    return LUMINKIT_OK;
+}
+
+static void on_test_widget_action(int32_t widget_id,
+                                  uint32_t action_code,
+                                  void *user_data)
+{
+    const struct luminkit_client *client = (const struct luminkit_client *)user_data;
+    struct luminkit_widget_update_v1 upd;
+    W.action_calls++;
+    W.last_action_code = action_code;
+    if (action_code == LUMINKIT_WIDGET_ACTION_CLICK && client != 0) {
+        memset(&upd, 0, sizeof(upd));
+        upd.struct_size = sizeof(upd);
+        upd.payload = "99";
+        upd.payload_len = 2u;
+        assert(luminkit_widget_update(client, widget_id, &upd) == LUMINKIT_OK);
+    }
+}
+
+static void test_native_widget_dispatch(void)
+{
+    struct canopus_context_v1 ctx = make_ctx("host-test", 0);
+    struct luminkit_target_adapter native_adapter;
+    struct luminkit_client client;
+    struct luminkit_widget_desc_v1 desc;
+    struct luminkit_config cfg;
+    int32_t wid_cb;
+    int32_t wid_no_cb;
+    int32_t wid_dry;
+
+    fake_reset();
+    memset(&W, 0, sizeof(W));
+    luminkit_core_reset_for_test();
+    luminkit_host_set_target_adapter(0);
+
+    native_adapter = *luminkit_target_get();
+    native_adapter.info.widget_backend = LUMINKIT_BACKEND_NATIVE;
+    native_adapter.ops.widget_attach = mock_widget_attach;
+    native_adapter.ops.widget_refresh = mock_widget_refresh;
+    native_adapter.ops.widget_detach = mock_widget_detach;
+    luminkit_host_set_target_adapter(&native_adapter);
+
+    assert(luminkit_core_activate(&ctx, luminkit_target_get()) == LUMINKIT_OK);
+    assert(luminkit_bus_start(&ctx) == LUMINKIT_OK);
+    assert(luminkit_client_discover(&ctx, &client) == LUMINKIT_OK);
+    assert(luminkit_core_widget_enabled() == 1);
+
+    memset(&desc, 0, sizeof(desc));
+    desc.struct_size = sizeof(desc);
+    desc.owner_id = "mod_widget";
+    desc.widget_key = "w_cb";
+    desc.title = "Metric";
+    desc.subtitle = "Live";
+    desc.size_class = LUMINKIT_WIDGET_SIZE_MEDIUM;
+    desc.layout_kind = LUMINKIT_WIDGET_LAYOUT_METRIC;
+    desc.flags = LUMINKIT_WIDGET_FLAG_INTERACTIVE;
+    desc.payload = "42";
+    desc.payload_len = 2u;
+    desc.on_action = on_test_widget_action;
+    desc.user_data = &client;
+    wid_cb = luminkit_widget_register(&client, &desc);
+    assert(wid_cb > 0 && W.attach_calls == 1);
+
+    assert(luminkit_core_dispatch_widget_action(wid_cb, LUMINKIT_WIDGET_ACTION_CLICK) == LUMINKIT_OK);
+    assert(W.action_calls == 1 && W.last_action_code == LUMINKIT_WIDGET_ACTION_CLICK);
+    assert(W.refresh_calls == 1);
+
+    assert(luminkit_core_dispatch_widget_action(wid_cb, LUMINKIT_WIDGET_ACTION_LONG_PRESS) == LUMINKIT_OK);
+    assert(W.action_calls == 2 && W.last_action_code == LUMINKIT_WIDGET_ACTION_LONG_PRESS);
+
+    /* Widget without on_action rejects action dispatch */
+    desc.widget_key = "w_no_cb";
+    desc.on_action = 0;
+    desc.flags = 0u;
+    wid_no_cb = luminkit_widget_register(&client, &desc);
+    assert(wid_no_cb > 0);
+    assert(luminkit_core_dispatch_widget_action(wid_no_cb, LUMINKIT_WIDGET_ACTION_CLICK) == LUMINKIT_ERR_UNSUPPORTED);
+
+    /* Dry-run widget is not dispatched as native */
+    desc.widget_key = "w_dry";
+    desc.flags = LUMINKIT_WIDGET_FLAG_DRY_RUN;
+    desc.on_action = on_test_widget_action;
+    wid_dry = luminkit_widget_register(&client, &desc);
+    assert(wid_dry > 0);
+    assert(luminkit_core_dispatch_widget_action(wid_dry, LUMINKIT_WIDGET_ACTION_CLICK) == LUMINKIT_ERR_NOTFOUND);
+
+    /* Disabling widget gate rejects dispatch */
+    luminkit_core_get_config(&cfg);
+    cfg.widget_enabled = 0u;
+    assert(luminkit_core_update_config(&cfg) == LUMINKIT_OK);
+    assert(luminkit_core_widget_enabled() == 0);
+    assert(luminkit_core_dispatch_widget_action(wid_cb, LUMINKIT_WIDGET_ACTION_CLICK) == LUMINKIT_ERR_DISABLED);
+
+    assert(luminkit_unregister_owner(&client, "mod_widget") == 3);
+    assert(W.detach_calls == 2); /* wid_cb + wid_no_cb; not wid_dry */
+
+    luminkit_bus_stop(&ctx);
+    assert(luminkit_core_deactivate(&ctx) == LUMINKIT_OK);
+    luminkit_host_set_target_adapter(0);
+}
+
 int main(void)
 {
     test_lifecycle_and_target_guard();
@@ -1164,6 +1303,7 @@ int main(void)
     test_runtime_probing_and_native_notify_cleanup();
     test_manager_ui_kv_and_status_record();
     test_native_quick_tile_and_open_page();
+    test_native_widget_dispatch();
     printf("PASS: all LuminKit host tests passed\n");
     return 0;
 }

@@ -24,6 +24,9 @@ static int32_t s_ready_sub = -1;
 static int32_t s_stop_sub = -1;
 static int32_t s_toggle_tile_id = 0;
 static int32_t s_action_tile_id = 0;
+static int32_t s_metric_widget_id = 0;
+static int32_t s_card_widget_id = 0;
+static uint32_t s_metric_clicks = 0u;
 static uint32_t s_runs = 0u;
 static uint32_t s_passed_checks = 0u;
 static uint32_t s_total_checks = 0u;
@@ -186,6 +189,109 @@ static void register_live_tiles(const struct canopus_context_v1 *ctx,
     write_probe(ctx, line);
 }
 
+static void on_demo_widget_action(int32_t widget_id, uint32_t action_code, void *user_data)
+{
+    int is_metric = (user_data != 0);
+    char line[160];
+    uint32_t pos = 0u;
+
+    if (is_metric && action_code == LUMINKIT_WIDGET_ACTION_CLICK) {
+        struct luminkit_widget_update_v1 wupd;
+        char val_buf[24];
+        uint32_t vpos = 0u;
+        int32_t rc;
+
+        s_metric_clicks++;
+        val_buf[0] = '\0';
+        append_u32(val_buf, &vpos, sizeof(val_buf), 42u + s_metric_clicks);
+
+        canopus_memset(&wupd, 0, sizeof(wupd));
+        wupd.struct_size = sizeof(wupd);
+        wupd.subtitle = "Updated";
+        wupd.payload = val_buf;
+        wupd.payload_len = vpos;
+        rc = luminkit_widget_update(&s_client, widget_id, &wupd);
+
+        line[0] = '\0';
+        append_str(line, &pos, sizeof(line), "WIDGET_ACTION key=demo_metric code=0 count=");
+        append_u32(line, &pos, sizeof(line), s_metric_clicks);
+        append_str(line, &pos, sizeof(line), " rc=");
+        append_u32(line, &pos, sizeof(line), rc == 0 ? 0u : 1u);
+        append_str(line, &pos, sizeof(line), "\n");
+        write_probe(s_ctx, line);
+        return;
+    }
+
+    if (is_metric && action_code == LUMINKIT_WIDGET_ACTION_LONG_PRESS) {
+        int32_t rc = luminkit_open_page(&s_client, DEMO_TARGET_PAGE_APP_ID, DEMO_TARGET_PAGE_PAGE_ID);
+        line[0] = '\0';
+        append_str(line, &pos, sizeof(line), "WIDGET_ACTION key=demo_metric code=1 open_rc=");
+        append_u32(line, &pos, sizeof(line), rc == 0 ? 0u : 1u);
+        append_str(line, &pos, sizeof(line), "\n");
+        write_probe(s_ctx, line);
+        return;
+    }
+
+    if (!is_metric && action_code == LUMINKIT_WIDGET_ACTION_CLICK) {
+        int32_t rc = luminkit_open_page(&s_client, DEMO_TARGET_PAGE_APP_ID, DEMO_TARGET_PAGE_PAGE_ID);
+        line[0] = '\0';
+        append_str(line, &pos, sizeof(line), "WIDGET_ACTION key=demo_card code=0 open_rc=");
+        append_u32(line, &pos, sizeof(line), rc == 0 ? 0u : 1u);
+        append_str(line, &pos, sizeof(line), "\n");
+        write_probe(s_ctx, line);
+    }
+}
+
+static void register_live_widgets(const struct canopus_context_v1 *ctx,
+                                  const struct luminkit_capabilities_v1 *caps)
+{
+    struct luminkit_widget_desc_v1 wdesc;
+    char line[128];
+    uint32_t pos = 0u;
+
+    if (caps == 0 || caps->widget_backend != LUMINKIT_BACKEND_NATIVE) {
+        return;
+    }
+
+    canopus_memset(&wdesc, 0, sizeof(wdesc));
+    wdesc.struct_size = sizeof(wdesc);
+    wdesc.owner_id = DEMO_MODULE_ID;
+    wdesc.widget_key = "demo_metric";
+    wdesc.title = "LK Metric";
+    wdesc.subtitle = "Tap:Refresh";
+    wdesc.size_class = LUMINKIT_WIDGET_SIZE_MEDIUM;
+    wdesc.layout_kind = LUMINKIT_WIDGET_LAYOUT_METRIC;
+    wdesc.flags = LUMINKIT_WIDGET_FLAG_INTERACTIVE;
+    wdesc.payload = "42";
+    wdesc.payload_len = 2u;
+    wdesc.on_action = on_demo_widget_action;
+    wdesc.user_data = (void *)(uintptr_t)1u;
+    s_metric_widget_id = luminkit_widget_register(&s_client, &wdesc);
+
+    canopus_memset(&wdesc, 0, sizeof(wdesc));
+    wdesc.struct_size = sizeof(wdesc);
+    wdesc.owner_id = DEMO_MODULE_ID;
+    wdesc.widget_key = "demo_card";
+    wdesc.title = "LK Card";
+    wdesc.subtitle = "Tap:Open";
+    wdesc.size_class = LUMINKIT_WIDGET_SIZE_COMPACT;
+    wdesc.layout_kind = LUMINKIT_WIDGET_LAYOUT_CARD;
+    wdesc.flags = LUMINKIT_WIDGET_FLAG_INTERACTIVE;
+    wdesc.payload = "Ready";
+    wdesc.payload_len = 5u;
+    wdesc.on_action = on_demo_widget_action;
+    wdesc.user_data = 0;
+    s_card_widget_id = luminkit_widget_register(&s_client, &wdesc);
+
+    line[0] = '\0';
+    append_str(line, &pos, sizeof(line), "LIVE_WIDGETS metric=");
+    append_u32(line, &pos, sizeof(line), s_metric_widget_id > 0 ? (uint32_t)s_metric_widget_id : 0u);
+    append_str(line, &pos, sizeof(line), " card=");
+    append_u32(line, &pos, sizeof(line), s_card_widget_id > 0 ? (uint32_t)s_card_widget_id : 0u);
+    append_str(line, &pos, sizeof(line), "\n");
+    write_probe(ctx, line);
+}
+
 static void run_smoke_suite(const struct canopus_context_v1 *ctx, int allow_bus_publish)
 {
     struct luminkit_capabilities_v1 caps;
@@ -229,17 +335,16 @@ static void run_smoke_suite(const struct canopus_context_v1 *ctx, int allow_bus_
         s_last_rc = rc != LUMINKIT_OK ? rc : LUMINKIT_ERR_STATE;
     }
 
-    /* 2. Fail-closed stub check on unimplemented widget backend */
+    /* 2. Fail-closed stub check on unimplemented Super Island backend */
     total++;
-    canopus_memset(&wdesc, 0, sizeof(wdesc));
-    wdesc.struct_size = sizeof(wdesc);
-    wdesc.owner_id = DEMO_MODULE_ID;
-    wdesc.widget_key = "demo_stub_check";
-    wdesc.title = "Demo Stub";
-    wdesc.size_class = LUMINKIT_WIDGET_SIZE_MEDIUM;
-    wdesc.layout_kind = LUMINKIT_WIDGET_LAYOUT_CARD;
-    wdesc.flags = 0u;
-    rc = luminkit_widget_register(&s_client, &wdesc);
+    canopus_memset(&idesc, 0, sizeof(idesc));
+    idesc.struct_size = sizeof(idesc);
+    idesc.owner_id = DEMO_MODULE_ID;
+    idesc.island_key = "demo_stub_check";
+    idesc.title = "Demo Stub";
+    idesc.template_kind = LUMINKIT_ISLAND_TPL_PILL;
+    idesc.flags = 0u;
+    rc = luminkit_island_publish(&s_client, &idesc);
     if (rc == LUMINKIT_ERR_NOT_IMPLEMENTED) {
         pass++;
     } else {
@@ -248,8 +353,13 @@ static void run_smoke_suite(const struct canopus_context_v1 *ctx, int allow_bus_
 
     /* 3. Widget dry-run full lifecycle: register -> update -> unregister */
     total++;
+    canopus_memset(&wdesc, 0, sizeof(wdesc));
+    wdesc.struct_size = sizeof(wdesc);
+    wdesc.owner_id = DEMO_MODULE_ID;
     wdesc.widget_key = "demo_widget";
     wdesc.title = "Heart Rate Card";
+    wdesc.size_class = LUMINKIT_WIDGET_SIZE_MEDIUM;
+    wdesc.layout_kind = LUMINKIT_WIDGET_LAYOUT_CARD;
     wdesc.flags = LUMINKIT_WIDGET_FLAG_DRY_RUN;
     wid = luminkit_widget_register(&s_client, &wdesc);
     if (wid > 0) {
@@ -400,6 +510,7 @@ static void run_smoke_suite(const struct canopus_context_v1 *ctx, int allow_bus_
     write_probe(ctx, report);
 
     register_live_tiles(ctx, &caps);
+    register_live_widgets(ctx, &caps);
 }
 
 static void on_luminkit_ready(const struct canopus_context_v1 *ctx,
@@ -440,6 +551,9 @@ static int32_t demo_activate(const struct canopus_context_v1 *ctx)
     s_ctx = ctx;
     s_toggle_tile_id = 0;
     s_action_tile_id = 0;
+    s_metric_widget_id = 0;
+    s_card_widget_id = 0;
+    s_metric_clicks = 0u;
     luminkit_client_reset(&s_client);
     s_passed_checks = 0u;
     s_total_checks = 0u;
@@ -475,6 +589,8 @@ static int32_t demo_deactivate(const struct canopus_context_v1 *ctx)
     s_ready_sub = -1;
     s_toggle_tile_id = 0;
     s_action_tile_id = 0;
+    s_metric_widget_id = 0;
+    s_card_widget_id = 0;
     s_ctx = 0;
     luminkit_client_reset(&s_client);
     return 0;

@@ -6,31 +6,34 @@
 
 ## Latest Handoff Entry
 
-- **Date**: 2026-12-29 (Wave 1 Adaptation — Native Control Center Quick Tiles on `p67` & `q66`, ABI 1.2)
+- **Date**: 2026-12-29 (Wave 2 Adaptation — Native Widgets (`widget`) on `p67` & `q66`, ABI 1.2)
 - **Milestone**:
-  1. Removed the `参考项目` section from `README.md`.
-  2. Reverse-engineered `com.xiaomi.miwear.control_center` across all three pinned `vela_ap.bin` images (`p67` `3.101.043`, `q66nfc` `4.100.211`, `q66ys` `4.100.230`) and implemented **native Control Center Quick Tile injection (`LUMINKIT_BACKEND_NATIVE`)** on both `p67` and `q66` using ONLY Canopus target-pack symbols + exact SRAM Control Center pointers (`0 undefined`, zero upstream Canopus modifications).
-  3. Added strictly additive **ABI 1.2** `luminkit_open_page(app_id, page_id)` + `LUMINKIT_CMD_OPEN_PAGE` (backed by `FW_ACTIVITY_NAVIGATE`) and core LVGL event dispatch (`luminkit_core_dispatch_tile_click` / `luminkit_core_dispatch_tile_long_press`), enabling all three quick-tile patterns:
-     - **Single-click toggle ON/OFF** (immediate `#222222` <-> `#277AF7` state/label/badge update on UI thread),
-     - **Long-press to enter a page** (`on_long_press` -> `luminkit_open_page`),
-     - **Single-click to enter a page** (`LUMINKIT_TILE_KIND_ACTION` + `on_click` -> `luminkit_open_page`).
-  4. Verified all three targets (`043`, `211`, `230`) end-to-end on real Mirage emulators with `--tile-walk` (including real touch/long-press/screenshot pixel checks and `p67` Edit Mode enter/exit safety).
+  1. Implemented **native Widget (`LUMINKIT_BACKEND_NATIVE`) injection** across all three pinned targets (`p67` `3.101.043`, `q66` `4.100.211`, and `q66ys` `4.100.230`) using ONLY Canopus target-pack allowlisted symbols and exact SRAM UI pointers (`0 undefined`, zero non-allowlisted flash addresses, zero upstream Canopus changes).
+  2. Added `LUMINKIT_WIDGET_ACTION_CLICK` (`0u`) / `LUMINKIT_WIDGET_ACTION_LONG_PRESS` (`1u`) and `luminkit_core_dispatch_widget_action()` in `src/core.c` (guarded by module active flag, KV gate, slot bounds, `on_action` presence, and haptic feedback).
+  3. Extended `luminkit_demo` (`LIVE_WIDGETS metric=11 card=12`, interactive `demo_metric` live refresh `42 -> 43` + long-press Flashlight, and `demo_card` click Flashlight), host C unit tests (`test_native_widget_dispatch`), and `scripts/test-mirage.py --widget-walk`.
+  4. Verified `--widget-walk` AND `--tile-walk` end-to-end on real Mirage emulators across `043`, `211` (`--widget-walk`), and `230` (`--widget-walk` + `--tile-walk` regression), with visual inspection of all captured screenshots.
 - **Physical Device Status**: **NOT_PROBED** across all targets (all verification below is host + Mirage emulator evidence only).
 
-### Key Changes in Wave 1 (`quick_tile`)
-1. **ABI 1.2 & Core Event Dispatch (`include/luminkit_abi.h`, `include/luminkit_client.h`, `include/luminkit_core.h`, `include/luminkit_target.h`, `src/core.c`, `src/bus_bridge.c`, `src/target_adapter.c`)**:
-   - Appended `open_page(expected_gen, app_id, page_id)` to `struct luminkit_service_v1` (backwards compatible with ABI 1.0/1.1) and `LUMINKIT_CMD_OPEN_PAGE` (`16u`) to `luminkit/cmd`.
-   - Added `luminkit_core_tile_enabled()`, `luminkit_core_dispatch_tile_click()`, and `luminkit_core_dispatch_tile_long_press()` with active/config-gate/unavailable guards, haptic tap feedback, and auto-toggle fallback when `on_click == NULL` on `LUMINKIT_TILE_KIND_TOGGLE`.
-2. **Track A — `p67` `3.101.043` Native Quick Tile Backend (`targets/xiaomi-band-10-pro-3.101.043/adapter.c`)**:
-   - Anchors: `s_cc_root @ 0x2010FE50`, `s_edit_mode @ 0x2010FE6C`.
-   - Mounts a dedicated 2-column `156x128` (`r=36`) grid (`s_lk_grid`) as a direct child of `s_cc_root` using `lvx_label_create` boxes (avoiding nested `xwin` overhead) instead of mutating `active_grid_cont` (`0x2010FE5C`), preserving stock Edit Mode's 9-tile sort invariant (`0x0C504896: cmp r0, #9`) and auto-hiding `s_lk_grid` whenever `s_edit_mode != 0`.
-   - Runs UI sync on `ctx->time->timer_create` with `FW_LV_TIMER_CREATE` fallback for headless Supervisor test builds.
-3. **Track B — `q66` `4.100.211` & `4.100.230` Native Quick Tile Backend (`targets/common/q66_quick_tile.inc`, `targets/xiaomi-band-11-4.100.211/adapter.c`, `targets/xiaomi-band-11-4.100.230/adapter.c`)**:
-   - Anchors: `s_ctrl_ctx @ 0x200C5C2C` (`211`) / `0x200C5684` (`230`) -> `tile_btns[0]` (`+0x54`) -> `tiles_cont` (`lv_obj_t->parent` at `+0x04`).
-   - Appends a transparent `196px` group inside `tiles_cont` rendering stock-proportioned `100x100` (`r=50`) circular tiles with centered state badge / optional `.bin` icon + `196px` MiSans Medium 24 label below, hiding objects before `FW_LV_OBJECT_DELETE` per Band 11 invalidation rules.
-4. **Companion Demo & Mirage Harness (`demo/luminkit_demo/src/luminkit_demo.c`, `scripts/test-mirage.py`, `tests/host/test_luminkit.c`)**:
-   - `luminkit_demo` registers 2 live Quick Tiles (`demo_toggle` + `demo_page`) whenever `caps.tile_backend == LUMINKIT_BACKEND_NATIVE` and logs `LIVE_TILES`, `TILE_CLICK`, `TILE_LONG_PRESS`, and `TILE_ACTION_CLICK`.
-   - Added `--tile-walk` to `scripts/test-mirage.py` for `043`, `211`, and `230` verifying pixel colors, page navigation, and probe logs.
+### Key Changes in Wave 2 (`widget`)
+1. **Core Action Dispatch (`include/luminkit_abi.h`, `include/luminkit_core.h`, `src/core.c`, `tests/host/test_luminkit.c`)**:
+   - Defined `LUMINKIT_WIDGET_ACTION_CLICK` (`0u`) and `LUMINKIT_WIDGET_ACTION_LONG_PRESS` (`1u`).
+   - Added `luminkit_core_widget_enabled()` and `luminkit_core_dispatch_widget_action()`, invoking registered `on_action(widget_id, action_code, user_data)` callbacks on the UI thread with haptic feedback.
+2. **Track A — `p67` `3.101.043` Native Widget Deck Backend (`targets/xiaomi-band-10-pro-3.101.043/adapter.c`)**:
+   - Anchors: `s_widget_root @ 0x201100E0`, `s_widget_list @ 0x201100DC` (`336x437` vertical flex-column).
+   - Appends a full-width transparent LuminKit deck (`s_lk_deck`) to `s_widget_list` with child 0 created via allowlisted `FW_LVX_CONTENT_CREATE` (`0x5c`-byte object >= `0x4c`, `+0x48` bit 0 cleared) so stock scroll/pause `app_widget_view_set_active` (`0x0CA9CA44`) stays in-bounds and skips safely without non-allowlisted flash addresses.
+   - Renders stacked interactive `312px` cards (`COMPACT` `110px` / `MEDIUM` `140px` / `LARGE` `180px`) with left color accent strip, optional `.bin` icon, MiSans title/subtitle/value labels, and live `luminkit_widget_update()` visual sync.
+3. **Track B — `q66` `4.100.211` & `4.100.230` Native Widget Page Backend (`targets/common/q66_widget.inc`, `targets/xiaomi-band-11-4.100.211/adapter.c`, `targets/xiaomi-band-11-4.100.230/adapter.c`)**:
+   - Anchors: `s_home_tileview` SRAM slot (`0x200C61A4` on `211`, `0x200C5DFC` on `230`).
+   - Inserts a `CANOPUS_SUP_HEAP_MALLOC`-allocated `struct q66_tv_page_desc` into `tv->pages[1]` (1 swipe left from Watchface while preserving `pages[0]` Watchface and `pages[page_count - 1]` Control Center) and rotates materialized `page_obj` view slots using ONLY allowlisted heap/LVGL entry points (`CANOPUS_SUP_HEAP_MALLOC`, `CANOPUS_SUP_HEAP_FREE`, `FW_LV_OBJECT_*`, `FW_LV_LABEL_*`, `FW_LVX_STYLE_APPLY`, `FW_UI_UPDATE_LAYOUT`).
+   - Hides objects before `FW_LV_OBJECT_DELETE` and clears `page_desc` callbacks cleanly on deactivate.
+4. **Companion Demo & Mirage Harness (`demo/luminkit_demo/src/luminkit_demo.c`, `scripts/test-mirage.py`)**:
+   - Switched stub test #2 in `luminkit_demo` from `widget` to `luminkit_island_publish` (still stubbed) and added `register_live_widgets()` (`demo_metric`, `demo_card`).
+   - Added `--widget-walk` to `scripts/test-mirage.py` across `043`, `211`, and `230`.
+
+---
+
+## Previous Entry Summary (`quick_tile` Wave 1, ABI 1.2)
+- Added ABI 1.2 `luminkit_open_page()` + `LUMINKIT_CMD_OPEN_PAGE` (`FW_ACTIVITY_NAVIGATE`) and native Control Center Quick Tiles across `p67` `3.101.043` (`s_cc_root @ 0x2010FE50`, `s_edit_mode @ 0x2010FE6C`) and `q66` `4.100.211` / `4.100.230` (`s_ctrl_ctx @ 0x200C5C2C` / `0x200C5684`).
 
 ---
 
@@ -66,14 +69,17 @@
 
 | Check | Target / Scope | Result | Evidence |
 |---|---|---|---|
-| Host C Tests (`ASan/UBSan`, `-Werror`) | Real `module.c`, real `Canopus/runtime/ui/canopus_ui.c`, Core, Bus (16 ops), KV, QuickApp probe, FIFO notify eviction, native Quick Tile click/long-press/gate dispatch, `open_page` | **PASS** | `sh scripts/test-host.sh` |
-| ELF Cross-Compile & `canopus verify` | `p67` `3.101.043` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `52190` / `6418` resident B |
-| ELF Cross-Compile & `canopus verify` | `q66` `4.100.211` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `51910` / `6178` resident B |
-| ELF Cross-Compile & `canopus verify` | `q66ys` `4.100.230` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `51922` / `6178` resident B |
+| Host C Tests (`ASan/UBSan`, `-Werror`) | Real `module.c`, real `Canopus/runtime/ui/canopus_ui.c`, Core, Bus (16 ops), KV, QuickApp probe, FIFO notify eviction, native Quick Tile + Widget click/long-press/gate dispatch, `open_page` | **PASS** | `sh scripts/test-host.sh` |
+| ELF Cross-Compile & `canopus verify` | `p67` `3.101.043` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `64006` / `7861` resident B |
+| ELF Cross-Compile & `canopus verify` | `q66` `4.100.211` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `64614` / `7621` resident B |
+| ELF Cross-Compile & `canopus verify` | `q66ys` `4.100.230` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `64622` / `7621` resident B |
 | Package Build & `canopus package verify` | `luminkit-0.1.0.canopus` & `luminkit_demo-0.1.0.canopus` | **PASS** | 3 targets + `i18n.bin` verified |
-| **Mirage Real Emulator E2E + Quick Tile Walk (`--tile-walk`)** | `xiaomi-band-10-pro-3.101.043` (`p67tc`) | **PASS** | `PASS 8/8`, `LIVE_TILES toggle=9 action=10`, toggle `OFF([34,34,34])->ON([39,122,247])->OFF`, long-press Flashlight (`[255,255,255]`), action-click Flashlight (`[255,255,255]`), Edit Mode enter/exit + scroll-down restore (`[39,122,247]`) (`/Volumes/Yulimfish/tmp/luminkit-emu/wave1-043-final/run.json`) |
-| **Mirage Real Emulator E2E + Quick Tile Walk (`--tile-walk`)** | `xiaomi-band-11-4.100.211` (`q66nfc`) | **PASS** | `bootstrap result=0`, encrypted CPC2 L2, `PASS 8/8`, `LIVE_TILES`, toggle `OFF->ON(blue)->OFF`, long-press Flashlight, action-click Flashlight (`/Volumes/Yulimfish/tmp/luminkit-emu/wave1-211-final/run.json`) |
-| **Mirage Real Emulator E2E + Quick Tile Walk (`--tile-walk`)** | `xiaomi-band-11-4.100.230` (`q66ys`) | **PASS** | `bootstrap result=0`, encrypted CPC2 L2, `PASS 8/8`, `LIVE_TILES`, toggle `OFF->ON(blue)->OFF`, long-press Flashlight, action-click Flashlight (`/Volumes/Yulimfish/tmp/luminkit-emu/wave1-230-final/run.json`) |
+| **Mirage Real Emulator E2E + Widget Walk (`--widget-walk`)** | `xiaomi-band-10-pro-3.101.043` (`p67tc`) | **PASS** | `PASS 8/8`, `LIVE_WIDGETS metric=11 card=12`, `LK Metric` tap live refresh `42 -> 43` (`WIDGET_ACTION key=demo_metric code=0 count=1 rc=0`), long-press Flashlight (`code=1 open_rc=0`), `LK Card` tap Flashlight (`code=0 open_rc=0`) (`/Volumes/Yulimfish/tmp/luminkit-emu/wave2-043-widget-r2/run.json`) |
+| **Mirage Real Emulator E2E + Widget Walk (`--widget-walk`)** | `xiaomi-band-11-4.100.211` (`q66nfc`) | **PASS** | `PASS 8/8`, `LIVE_WIDGETS metric=11 card=12`, swipe left to `LuminKit` Widget Page (`pages[1]`), tap refresh `42 -> 43`, long-press Flashlight, card tap Flashlight (`/Volumes/Yulimfish/tmp/luminkit-emu/wave2-211-widget/run.json`) |
+| **Mirage Real Emulator E2E + Widget Walk (`--widget-walk`)** | `xiaomi-band-11-4.100.230` (`q66ys`) | **PASS** | `PASS 8/8`, `LIVE_WIDGETS metric=11 card=12`, swipe left to `LuminKit` Widget Page (`pages[1]`), tap refresh `42 -> 43`, long-press Flashlight, card tap Flashlight (`/Volumes/Yulimfish/tmp/luminkit-emu/wave2-230-widget/run.json`) |
+| **Mirage Real Emulator E2E + Quick Tile Walk (`--tile-walk`)** | `xiaomi-band-10-pro-3.101.043` (`p67tc`) | **PASS** | Wave 2 regression pass (`PASS 8/8`, `LIVE_TILES toggle=9 action=10`, toggle/long-press/action click, Edit Mode safety): `/Volumes/Yulimfish/tmp/luminkit-emu/wave2-043-tile/run.json` |
+| **Mirage Real Emulator E2E + Quick Tile Walk (`--tile-walk`)** | `xiaomi-band-11-4.100.211` (`q66nfc`) | **PASS** | Wave 1 pass (`PASS 8/8`, `LIVE_TILES`, toggle/long-press/action click): `/Volumes/Yulimfish/tmp/luminkit-emu/wave1-211-final/run.json` |
+| **Mirage Real Emulator E2E + Quick Tile Walk (`--tile-walk`)** | `xiaomi-band-11-4.100.230` (`q66ys`) | **PASS** | Wave 2 regression pass (`PASS 8/8`, `LIVE_TILES`, toggle/long-press/action click): `/Volumes/Yulimfish/tmp/luminkit-emu/wave2-230-tile/run.json` |
 | **Mirage Real Emulator E2E + Manager UI Walk (`--ui-walk`)** | `xiaomi-band-11-4.100.230` (`q66ys`) | **PASS** | Prior ABI 1.1 run: 11 visually verified Manager UI PNGs (`/Volumes/Yulimfish/tmp/luminkit-emu/230-20261229-154337/run.json`) |
 
 ### Local External-Drive Mirage Toolchain State (Already Provisioned)
@@ -90,7 +96,7 @@
 |---|---|---|---|
 | Inter-module Bus (`ctx->bus`) | Emulator Verified | Emulator Verified | Emulator Verified |
 | Manager Config UI (`ctx->ui`) | Host Verified (real `canopus_ui.c`; `p67` UI walk pending) | Host Verified (real `canopus_ui.c`) | **Mirage Visually Verified** (switch toggle, Details route, back nav, i18n) |
-| Widgets (`widget`) | `STUB` (`LUMINKIT_ERR_NOT_IMPLEMENTED`) | `STUB` | `STUB` |
+| Widgets (`widget`) | **NATIVE (Mirage Verified)** | **NATIVE (Mirage Verified)** | **NATIVE (Mirage Verified)** |
 | Notifications (`notification`) | `BASELINE` (`ctx->notify` post; cancel stubbed) | `BASELINE` | `BASELINE` |
 | Super Island (`super_island`) | `STUB` | `STUB` | `STUB` |
 | Control Center Quick Tiles (`quick_tile`) | **NATIVE (Mirage Verified)** | **NATIVE (Mirage Verified)** | **NATIVE (Mirage Verified)** |
@@ -107,20 +113,19 @@
    - Custom LVGL `.bin` icon paths (`icon_active_path` / `icon_inactive_path`) on injected tiles have code paths wired (`FW_LVX_IMAGE_CREATE` / `FW_LV_IMAGE_CREATE`) but were only tested with text/badge tiles in `luminkit_demo`.
    - Runtime Manager switch toggle (`tile_enabled` OFF -> ON) hiding/restoring live mounted tiles and Control Center destroy/recreate remounting were designed into the UI sync timer, but not yet exercised in an automated Mirage test.
    - Non-headless `p67` `043` Supervisor (`ctx->time->timer_create` path) vs headless `043` (`FW_LV_TIMER_CREATE` fallback path): Mirage `043` currently exercises the headless fallback path.
-5. **Remaining stubbed domains**: Widgets (`widget`), rich Notifications/cancel & Super Island (other collaborators integrating their prior research).
+5. **Remaining stubbed domains**: Rich Notifications/cancel & Super Island (other collaborators integrating their prior research).
 6. **Physical hardware**: `NOT_PROBED` on all targets.
 
 ---
 
 ## 5. Priority Next Steps for Next Collaborator
 
-> Control Center Quick Tiles (`quick_tile`) are now natively implemented and Mirage-verified across `p67` (`3.101.043`) and `q66` (`4.100.211`, `4.100.230`). Notification and Super Island backends will be integrated by collaborators bringing their prior firmware research.
+> Control Center Quick Tiles (`quick_tile`) and Native Widgets (`widget`) are now natively implemented and Mirage-verified across `p67` (`3.101.043`) and `q66` (`4.100.211`, `4.100.230`). Notification and Super Island backends will be integrated by collaborators bringing their prior firmware research.
 
 1. **Interactive `p67` (`043`) Manager UI walk, custom `.bin` icon & runtime gate Mirage tests, and live `ctx->notify` check**:
    - Run the production Band 10 Pro installer watchface on Mirage `043` (following `Canopus/scripts/emu/ui_pages.py`) to exercise the primary `ctx->time->timer_create` UI-thread path and visually verify `LuminKit Settings` on `336x480`.
-   - Add Mirage tests for custom `.bin` icon tiles, runtime Manager `tile_enabled` OFF->ON toggle, and non-dry-run `luminkit_notify_post`.
+   - Add Mirage tests for custom `.bin` icon widgets/tiles, runtime Manager `widget_enabled`/`tile_enabled` OFF->ON toggle, and non-dry-run `luminkit_notify_post`.
 2. **Implement QuickApp Feature Bridge on `p67` `3.101.043` (`ADR-CAN-014`)**:
    - Reverse/reference the exact ferry `FeatureDescription` layout used by Canopus `EVID-QUICKAPP-1043-001`, implement `p67_043_quickapp_bind()` in `targets/xiaomi-band-10-pro-3.101.043/adapter.c`, marshal JS calls safely to the UI owner task, and test with a packaged `demo/quickapp-demo` `.rpk` in Mirage.
-3. **Widget (`widget`) injection adaptation + collaborator Notification / Super Island integration**:
-   - Integrate collaborator Notification & Super Island native backends into `targets/<target_id>/adapter.c` (`notify_dispatch` / `notify_revoke`, `island_attach` / `refresh` / `detach`).
-   - Extract `vela_ap.bin` from `/Volumes/Yulimfish/tmp/luminkit-mirage-library/Firmwares/...` on the external drive to research `widget` mounting, document every recovered symbol in `targets/<target_id>/README.md`, and add real Mirage screenshot assertions.
+3. **Collaborator Notification / Super Island integration**:
+   - Integrate collaborator Notification & Super Island native backends into `targets/<target_id>/adapter.c` (`notify_dispatch` / `notify_revoke`, `island_attach` / `refresh` / `detach`) and verify with real Mirage screenshot assertions.

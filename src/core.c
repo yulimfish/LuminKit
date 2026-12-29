@@ -1220,6 +1220,11 @@ int luminkit_core_is_active(void)
     return s_core.active != 0u;
 }
 
+int luminkit_core_widget_enabled(void)
+{
+    return s_core.active != 0u && s_core.cfg.widget_enabled != 0u;
+}
+
 int luminkit_core_tile_enabled(void)
 {
     return s_core.active != 0u && s_core.cfg.tile_enabled != 0u;
@@ -1233,6 +1238,34 @@ static void core_haptic_tap(uint32_t duration_ms)
         s_core.ctx->haptics->vibrate != 0) {
         (void)s_core.ctx->haptics->vibrate(s_core.ctx, duration_ms);
     }
+}
+
+int32_t luminkit_core_dispatch_widget_action(int32_t widget_id, uint32_t action_code)
+{
+    uint32_t i;
+    luminkit_widget_action_cb_t cb = 0;
+    void *user_data = 0;
+    int found = 0;
+
+    if (!s_core.active) return LUMINKIT_ERR_STATE;
+    if (!s_core.cfg.widget_enabled) return LUMINKIT_ERR_DISABLED;
+    if (widget_id <= 0) return LUMINKIT_ERR_ARGUMENT;
+
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        if (s_core.widgets[i].used && !s_core.widgets[i].dry_run &&
+            s_core.widgets[i].id == widget_id) {
+            cb = s_core.widgets[i].on_action;
+            user_data = s_core.widgets[i].user_data;
+            found = 1;
+            break;
+        }
+    }
+    if (!found) return LUMINKIT_ERR_NOTFOUND;
+    if (cb == 0) return LUMINKIT_ERR_UNSUPPORTED;
+
+    core_haptic_tap(action_code == LUMINKIT_WIDGET_ACTION_LONG_PRESS ? 35u : 20u);
+    cb(widget_id, action_code, user_data);
+    return LUMINKIT_OK;
 }
 
 int32_t luminkit_core_dispatch_tile_click(int32_t tile_id)

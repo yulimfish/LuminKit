@@ -51,6 +51,8 @@ const struct luminkit_target_adapter *luminkit_core_adapter(void);
 const struct canopus_context_v1 *luminkit_core_context(void);
 uint32_t luminkit_core_generation(void);
 int luminkit_core_is_active(void);
+int luminkit_core_widget_enabled(void);
+int32_t luminkit_core_dispatch_widget_action(int32_t widget_id, uint32_t action_code);
 int luminkit_core_tile_enabled(void);
 int32_t luminkit_core_dispatch_tile_click(int32_t tile_id);
 int32_t luminkit_core_dispatch_tile_long_press(int32_t tile_id);

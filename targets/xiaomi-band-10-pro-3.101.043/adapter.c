@@ -26,8 +26,10 @@
 #include "luminkit_core.h"
 #include "luminkit_target.h"
 
-#define P67_043_CC_ROOT_PTR_ADDR  UINT32_C(0x2010FE50)
-#define P67_043_CC_EDIT_MODE_ADDR UINT32_C(0x2010FE6C)
+#define P67_043_CC_ROOT_PTR_ADDR       UINT32_C(0x2010FE50)
+#define P67_043_CC_EDIT_MODE_ADDR      UINT32_C(0x2010FE6C)
+#define P67_043_WIDGET_ROOT_ADDR       UINT32_C(0x201100E0)
+#define P67_043_WIDGET_LIST_ADDR       UINT32_C(0x201100DC)
 
 #define P67_LV_SIZE_CONTENT UINT32_C(0x200007D1)
 #define P67_LV_FLAG_HIDDEN     UINT32_C(1)
@@ -36,6 +38,7 @@
 
 #define P67_LV_ALIGN_TOP_LEFT  UINT32_C(1)
 #define P67_LV_ALIGN_CENTER    UINT32_C(9)
+#define P67_TEXT_ALIGN_LEFT    UINT32_C(1)
 
 #define P67_LV_EVT_SHORT_CLICKED UINT32_C(4)
 #define P67_LV_EVT_LONG_PRESSED  FW_UI_EVENT_LONG_PRESSED
@@ -64,6 +67,13 @@
 #define P67_COLOR_TEXT_MAIN    UINT32_C(0x00FFFFFF)
 #define P67_COLOR_TEXT_SUB     UINT32_C(0x00C8D6E5)
 #define P67_COLOR_TEXT_DIM     UINT32_C(0x00888888)
+#define P67_COLOR_WIDGET_BG    UINT32_C(0x00262626)
+#define P67_COLOR_WIDGET_SUB   UINT32_C(0x00A8B3C5)
+#define P67_COLOR_WIDGET_VAL   UINT32_C(0x007FB3FF)
+#define P67_COLOR_ACCENT_CARD  UINT32_C(0x00277AF7)
+#define P67_COLOR_ACCENT_MET   UINT32_C(0x0018B87A)
+#define P67_COLOR_ACCENT_LIST  UINT32_C(0x00E68A00)
+#define P67_COLOR_ACCENT_CUST  UINT32_C(0x009B59B6)
 
 struct p67_tile_entry {
     uint8_t used;
@@ -92,6 +102,37 @@ static struct {
     void *lk_grid;
     struct p67_tile_entry tiles[LUMINKIT_MAX_TILES];
 } s_p67_cc;
+
+struct p67_widget_entry {
+    uint8_t used;
+    uint8_t has_icon;
+    uint8_t has_action;
+    uint8_t reserved;
+    int32_t widget_id;
+    uint32_t size_class;
+    uint32_t layout_kind;
+    uint32_t flags;
+    char title[LUMINKIT_TITLE_MAX];
+    char subtitle[LUMINKIT_SUBTITLE_MAX];
+    char icon_path[LUMINKIT_PATH_MAX];
+    char payload_text[LUMINKIT_PAYLOAD_MAX + 1u];
+    void *card_obj;
+    void *accent_obj;
+    void *img_obj;
+    void *title_obj;
+    void *sub_obj;
+    void *val_obj;
+};
+
+static struct {
+    uint8_t active;
+    uint8_t struct_dirty;
+    uint8_t visual_dirty;
+    uint8_t last_hidden;
+    void *mounted_list;
+    void *lk_deck;
+    struct p67_widget_entry widgets[LUMINKIT_MAX_WIDGETS];
+} s_p67_w;
 
 static void p67_style_set(void *obj, uint32_t prop, uint32_t val)
 {
@@ -397,6 +438,8 @@ static void p67_mount_grid(void *cc_root)
     s_p67_cc.visual_dirty = 0u;
 }
 
+static void p67_widget_tick(void);
+
 static void p67_ui_tick(void)
 {
     void *cc_root;
@@ -405,6 +448,8 @@ static void p67_ui_tick(void)
     uint32_t count;
 
     if (!s_p67_cc.active) return;
+
+    p67_widget_tick();
 
     cc_root = *(void *volatile *)(uintptr_t)P67_043_CC_ROOT_PTR_ADDR;
     if (cc_root == 0) {
@@ -466,11 +511,475 @@ static void p67_fw_lv_timer_cb(void *timer)
     p67_ui_tick();
 }
 
+/* -------------------------------------------------------------------------- */
+/* Domain 1: Native Band 10 Pro (p67) Widget Deck                             */
+/* -------------------------------------------------------------------------- */
+
+static void p67_widget_copy_payload(char *dst, uint32_t cap,
+                                    const void *payload, uint32_t len)
+{
+    const uint8_t *src = (const uint8_t *)payload;
+    uint32_t out = 0u;
+    uint32_t i;
+
+    if (dst == 0 || cap == 0u) return;
+    dst[0] = '\0';
+    if (src == 0 || len == 0u || src[0] == 0u) return;
+
+    for (i = 0u; i < len && out + 1u < cap; i++) {
+        uint8_t ch = src[i];
+        if (ch == 0u) break;
+        if (ch < 0x20u && ch != '\n' && ch != '\t') continue;
+        dst[out++] = (ch == '\t') ? ' ' : (char)ch;
+    }
+    dst[out] = '\0';
+}
+
+static uint32_t p67_widget_accent_color(uint32_t layout_kind)
+{
+    switch (layout_kind) {
+    case LUMINKIT_WIDGET_LAYOUT_METRIC: return P67_COLOR_ACCENT_MET;
+    case LUMINKIT_WIDGET_LAYOUT_LIST:   return P67_COLOR_ACCENT_LIST;
+    case LUMINKIT_WIDGET_LAYOUT_CUSTOM: return P67_COLOR_ACCENT_CUST;
+    default:                            return P67_COLOR_ACCENT_CARD;
+    }
+}
+
+static int32_t p67_widget_card_height(uint32_t size_class)
+{
+    switch (size_class) {
+    case LUMINKIT_WIDGET_SIZE_COMPACT: return 116;
+    case LUMINKIT_WIDGET_SIZE_LARGE:   return 220;
+    default:                           return 168;
+    }
+}
+
+static void p67_widget_clear_refs(void)
+{
+    uint32_t i;
+    s_p67_w.lk_deck = 0;
+    s_p67_w.mounted_list = 0;
+    s_p67_w.last_hidden = 0u;
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        s_p67_w.widgets[i].card_obj = 0;
+        s_p67_w.widgets[i].accent_obj = 0;
+        s_p67_w.widgets[i].img_obj = 0;
+        s_p67_w.widgets[i].title_obj = 0;
+        s_p67_w.widgets[i].sub_obj = 0;
+        s_p67_w.widgets[i].val_obj = 0;
+    }
+}
+
+static void p67_widget_apply_visual(struct p67_widget_entry *e)
+{
+    if (e == 0 || !e->used || e->card_obj == 0) return;
+
+    if (e->accent_obj != 0) {
+        p67_style_set(e->accent_obj, P67_STYLE_BG_COLOR,
+                      p67_widget_accent_color(e->layout_kind));
+    }
+    if (e->title_obj != 0) {
+        ((void (*)(void *, const char *))(uintptr_t)FW_LVX_LABEL_SET_TEXT)(
+            e->title_obj, e->title);
+    }
+    if (e->sub_obj != 0) {
+        ((void (*)(void *, const char *))(uintptr_t)FW_LVX_LABEL_SET_TEXT)(
+            e->sub_obj, e->subtitle);
+    }
+    if (e->val_obj != 0) {
+        ((void (*)(void *, const char *))(uintptr_t)FW_LVX_LABEL_SET_TEXT)(
+            e->val_obj, e->payload_text);
+    }
+    if (e->img_obj != 0 && e->icon_path[0] != '\0') {
+        ((void (*)(void *, const void *))(uintptr_t)FW_LVX_IMAGE_SET_SRC)(
+            e->img_obj, e->icon_path);
+    }
+}
+
+static void p67_widget_sync_visuals_now(void)
+{
+    uint32_t i;
+    if (s_p67_w.lk_deck == 0) return;
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        if (s_p67_w.widgets[i].used && s_p67_w.widgets[i].card_obj != 0) {
+            p67_widget_apply_visual(&s_p67_w.widgets[i]);
+        }
+    }
+    s_p67_w.visual_dirty = 0u;
+}
+
+static void p67_on_deck_delete(void *event)
+{
+    (void)event;
+    p67_widget_clear_refs();
+    s_p67_w.struct_dirty = 1u;
+}
+
+static void p67_on_widget_event(void *event)
+{
+    uint32_t code;
+    void *ud;
+    int32_t widget_id;
+
+    if (!s_p67_w.active || event == 0) return;
+    code = ((uint32_t (*)(void *))(uintptr_t)FW_LVX_EVENT_GET_CODE)(event);
+    ud = ((void *(*)(void *))(uintptr_t)FW_LVX_EVENT_GET_USER_DATA)(event);
+    widget_id = (int32_t)(intptr_t)ud;
+    if (widget_id <= 0) return;
+
+    if (code == P67_LV_EVT_SHORT_CLICKED) {
+        (void)luminkit_core_dispatch_widget_action(widget_id, LUMINKIT_WIDGET_ACTION_CLICK);
+        p67_widget_sync_visuals_now();
+    } else if (code == P67_LV_EVT_LONG_PRESSED) {
+        (void)luminkit_core_dispatch_widget_action(widget_id, LUMINKIT_WIDGET_ACTION_LONG_PRESS);
+        p67_widget_sync_visuals_now();
+    }
+}
+
+static uint32_t p67_count_widgets(void)
+{
+    uint32_t i;
+    uint32_t n = 0u;
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        if (s_p67_w.widgets[i].used) n++;
+    }
+    return n;
+}
+
+static void p67_unmount_deck_if_alive(void *current_list)
+{
+    if (s_p67_w.lk_deck != 0 && s_p67_w.mounted_list == current_list &&
+        current_list != 0) {
+        void *deck = s_p67_w.lk_deck;
+        p67_widget_clear_refs();
+        p67_obj_delete(deck);
+        ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(current_list);
+    } else {
+        p67_widget_clear_refs();
+    }
+}
+
+static void p67_mount_deck(void *widget_list)
+{
+    uint32_t count;
+    uint32_t i;
+    int32_t y_off = 0;
+    int32_t total_h = 0;
+    void *deck;
+    void *sentinel;
+
+    count = p67_count_widgets();
+    if (widget_list == 0 || count == 0u || !luminkit_core_widget_enabled()) {
+        return;
+    }
+
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        if (s_p67_w.widgets[i].used) {
+            total_h += p67_widget_card_height(s_p67_w.widgets[i].size_class) + 12;
+        }
+    }
+    if (total_h <= 0) return;
+
+    deck = p67_box_create(widget_list);
+    if (deck == 0) return;
+
+    p67_clear_flag(deck, P67_LV_FLAG_SCROLLABLE);
+    p67_set_size(deck, 326, total_h);
+    p67_style_set(deck, P67_STYLE_BG_OPA, 0u);
+    p67_style_set(deck, P67_STYLE_BORDER_WIDTH, 0u);
+    p67_style_set(deck, P67_STYLE_PAD_TOP, 0u);
+    p67_style_set(deck, P67_STYLE_PAD_BOTTOM, 0u);
+    p67_style_set(deck, P67_STYLE_PAD_LEFT, 0u);
+    p67_style_set(deck, P67_STYLE_PAD_RIGHT, 0u);
+    p67_add_event(deck, p67_on_deck_delete, P67_LV_EVT_DELETE, 0);
+
+    /* Child 0 sentinel uses allowlisted FW_LVX_CONTENT_CREATE (0x5c-byte
+     * object >= 0x4c with flags+0x48 bit 0 cleared) so stock scroll/pause
+     * handlers checking lv_obj_get_child(deck, 0) stay in-bounds and safe. */
+    sentinel = ((void *(*)(void *))(uintptr_t)FW_LVX_CONTENT_CREATE)(deck);
+    if (sentinel != 0) {
+        p67_set_size(sentinel, 0, 0);
+        p67_add_flag(sentinel, P67_LV_FLAG_HIDDEN);
+    }
+
+    s_p67_w.lk_deck = deck;
+    s_p67_w.mounted_list = widget_list;
+
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        struct p67_widget_entry *e = &s_p67_w.widgets[i];
+        int32_t card_h;
+        int32_t text_x;
+        int32_t text_w;
+        void *card;
+        void *accent;
+        void *lbl;
+
+        if (!e->used) continue;
+
+        card_h = p67_widget_card_height(e->size_class);
+        card = p67_box_create(deck);
+        if (card == 0) continue;
+
+        p67_clear_flag(card, P67_LV_FLAG_SCROLLABLE);
+        p67_set_size(card, 326, card_h);
+        p67_align(card, P67_LV_ALIGN_TOP_LEFT, 0, y_off);
+        p67_style_set(card, P67_STYLE_BG_COLOR, P67_COLOR_WIDGET_BG);
+        p67_style_set(card, P67_STYLE_BG_OPA, 255u);
+        p67_style_set(card, P67_STYLE_RADIUS,
+                      e->size_class == LUMINKIT_WIDGET_SIZE_COMPACT ? 32u : 36u);
+        p67_style_set(card, P67_STYLE_CLIP_CORNER, 1u);
+        p67_style_set(card, P67_STYLE_BORDER_WIDTH, 0u);
+        p67_style_set(card, P67_STYLE_PAD_TOP, 0u);
+        p67_style_set(card, P67_STYLE_PAD_BOTTOM, 0u);
+        p67_style_set(card, P67_STYLE_PAD_LEFT, 0u);
+        p67_style_set(card, P67_STYLE_PAD_RIGHT, 0u);
+
+        if ((e->flags & LUMINKIT_WIDGET_FLAG_INTERACTIVE) != 0u || e->has_action != 0u) {
+            p67_add_flag(card, P67_LV_FLAG_CLICKABLE);
+            p67_add_event(card, p67_on_widget_event, P67_LV_EVT_SHORT_CLICKED,
+                          (void *)(intptr_t)e->widget_id);
+            p67_add_event(card, p67_on_widget_event, P67_LV_EVT_LONG_PRESSED,
+                          (void *)(intptr_t)e->widget_id);
+        }
+
+        accent = p67_box_create(card);
+        if (accent != 0) {
+            p67_clear_flag(accent, P67_LV_FLAG_SCROLLABLE);
+            p67_set_size(accent, 6, card_h - 32);
+            p67_align(accent, P67_LV_ALIGN_TOP_LEFT, 14, 16);
+            p67_style_set(accent, P67_STYLE_RADIUS, 3u);
+            p67_style_set(accent, P67_STYLE_BG_OPA, 255u);
+            p67_style_set(accent, P67_STYLE_BORDER_WIDTH, 0u);
+        }
+
+        e->card_obj = card;
+        e->accent_obj = accent;
+        e->img_obj = 0;
+        e->title_obj = 0;
+        e->sub_obj = 0;
+        e->val_obj = 0;
+        e->has_icon = (e->icon_path[0] != '\0') ? 1u : 0u;
+
+        text_x = 30;
+        text_w = 282;
+        if (e->has_icon) {
+            void *img = ((void *(*)(void *, const void *))(uintptr_t)
+                             FW_LVX_IMAGE_CREATE)(card, 0);
+            if (img != 0) {
+                p67_align(img, P67_LV_ALIGN_TOP_LEFT, 30, 18);
+                e->img_obj = img;
+                text_x = 76;
+                text_w = 236;
+            }
+        }
+
+        lbl = ((void *(*)(void *))(uintptr_t)FW_LVX_LABEL_CREATE)(card);
+        if (lbl != 0) {
+            ((void (*)(void *, const void *, uint32_t, uint32_t))(uintptr_t)
+                 FW_LVX_STYLE_APPLY)(lbl,
+                                     (const void *)(uintptr_t)FW_STYLE_MISANS_MEDIUM_28,
+                                     255u, 0u);
+            p67_set_size(lbl, text_w, (int32_t)P67_LV_SIZE_CONTENT);
+            p67_style_set(lbl, P67_STYLE_TEXT_COLOR, P67_COLOR_TEXT_MAIN);
+            p67_style_set(lbl, P67_STYLE_TEXT_ALIGN, P67_TEXT_ALIGN_LEFT);
+            p67_align(lbl, P67_LV_ALIGN_TOP_LEFT, text_x, 16);
+            e->title_obj = lbl;
+        }
+
+        {
+            void *sub = ((void *(*)(void *))(uintptr_t)FW_LVX_LABEL_CREATE)(card);
+            if (sub != 0) {
+                ((void (*)(void *, const void *, uint32_t, uint32_t))(uintptr_t)
+                     FW_LVX_STYLE_APPLY)(sub,
+                                         (const void *)(uintptr_t)FW_STYLE_MISANS_MEDIUM_24,
+                                         255u, 0u);
+                p67_set_size(sub, text_w, (int32_t)P67_LV_SIZE_CONTENT);
+                p67_style_set(sub, P67_STYLE_TEXT_COLOR, P67_COLOR_WIDGET_SUB);
+                p67_style_set(sub, P67_STYLE_TEXT_ALIGN, P67_TEXT_ALIGN_LEFT);
+                p67_align(sub, P67_LV_ALIGN_TOP_LEFT, text_x,
+                          e->size_class == LUMINKIT_WIDGET_SIZE_COMPACT ? 48 : 52);
+                e->sub_obj = sub;
+            }
+        }
+
+        {
+            void *val = ((void *(*)(void *))(uintptr_t)FW_LVX_LABEL_CREATE)(card);
+            if (val != 0) {
+                uintptr_t font_style = (e->layout_kind == LUMINKIT_WIDGET_LAYOUT_METRIC)
+                    ? (uintptr_t)FW_STYLE_MISANS_DEMIBOLD_32
+                    : (uintptr_t)FW_STYLE_MISANS_MEDIUM_24;
+                ((void (*)(void *, const void *, uint32_t, uint32_t))(uintptr_t)
+                     FW_LVX_STYLE_APPLY)(val, (const void *)font_style, 255u, 0u);
+                p67_set_size(val, text_w, (int32_t)P67_LV_SIZE_CONTENT);
+                p67_style_set(val, P67_STYLE_TEXT_COLOR,
+                              e->layout_kind == LUMINKIT_WIDGET_LAYOUT_METRIC
+                                  ? P67_COLOR_WIDGET_VAL : P67_COLOR_TEXT_MAIN);
+                p67_style_set(val, P67_STYLE_TEXT_ALIGN, P67_TEXT_ALIGN_LEFT);
+                p67_align(val, P67_LV_ALIGN_TOP_LEFT, text_x,
+                          e->size_class == LUMINKIT_WIDGET_SIZE_COMPACT ? 78 : 96);
+                e->val_obj = val;
+            }
+        }
+
+        p67_widget_apply_visual(e);
+        y_off += card_h + 12;
+    }
+
+    ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(widget_list);
+    s_p67_w.struct_dirty = 0u;
+    s_p67_w.visual_dirty = 0u;
+}
+
+static void p67_widget_tick(void)
+{
+    void *widget_list;
+    uint8_t should_hide;
+    uint32_t count;
+
+    if (!s_p67_w.active) return;
+
+    widget_list = *(void *volatile *)(uintptr_t)P67_043_WIDGET_LIST_ADDR;
+    if (widget_list == 0) {
+        if (s_p67_w.lk_deck != 0 || s_p67_w.mounted_list != 0) {
+            p67_widget_clear_refs();
+            s_p67_w.struct_dirty = 1u;
+        }
+        return;
+    }
+
+    count = p67_count_widgets();
+    if (widget_list != s_p67_w.mounted_list) {
+        p67_widget_clear_refs();
+        s_p67_w.struct_dirty = 1u;
+    }
+
+    if (s_p67_w.struct_dirty) {
+        p67_unmount_deck_if_alive(widget_list);
+        if (count > 0u && luminkit_core_widget_enabled()) {
+            p67_mount_deck(widget_list);
+        } else {
+            s_p67_w.struct_dirty = 0u;
+            s_p67_w.visual_dirty = 0u;
+        }
+    } else if (s_p67_w.lk_deck == 0 && count > 0u && luminkit_core_widget_enabled()) {
+        p67_mount_deck(widget_list);
+    } else if (s_p67_w.visual_dirty) {
+        p67_widget_sync_visuals_now();
+    }
+
+    if (s_p67_w.lk_deck != 0) {
+        should_hide = luminkit_core_widget_enabled() ? 0u : 1u;
+        if (should_hide != s_p67_w.last_hidden) {
+            if (should_hide) {
+                p67_add_flag(s_p67_w.lk_deck, P67_LV_FLAG_HIDDEN);
+            } else {
+                p67_clear_flag(s_p67_w.lk_deck, P67_LV_FLAG_HIDDEN);
+            }
+            ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(widget_list);
+            s_p67_w.last_hidden = should_hide;
+        }
+    }
+}
+
+static int32_t p67_043_widget_attach(const struct canopus_context_v1 *ctx,
+                                     int32_t widget_id,
+                                     const struct luminkit_widget_desc_v1 *desc)
+{
+    uint32_t i;
+    int32_t free_idx = -1;
+    struct p67_widget_entry *e;
+    (void)ctx;
+
+    if (widget_id <= 0 || desc == 0) return LUMINKIT_ERR_ARGUMENT;
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        if (s_p67_w.widgets[i].used && s_p67_w.widgets[i].widget_id == widget_id) {
+            return LUMINKIT_ERR_EXIST;
+        }
+        if (!s_p67_w.widgets[i].used && free_idx < 0) free_idx = (int32_t)i;
+    }
+    if (free_idx < 0) return LUMINKIT_ERR_NOMEM;
+
+    e = &s_p67_w.widgets[free_idx];
+    canopus_memset(e, 0, sizeof(*e));
+    e->used = 1u;
+    e->widget_id = widget_id;
+    e->size_class = desc->size_class;
+    e->layout_kind = desc->layout_kind;
+    e->flags = desc->flags;
+    e->has_action = (desc->on_action != 0) ? 1u : 0u;
+    (void)luminkit_str_copy(e->title, sizeof(e->title), desc->title);
+    (void)luminkit_str_copy(e->subtitle, sizeof(e->subtitle), desc->subtitle);
+    (void)luminkit_str_copy(e->icon_path, sizeof(e->icon_path), desc->icon_path);
+    p67_widget_copy_payload(e->payload_text, sizeof(e->payload_text),
+                            desc->payload, desc->payload_len);
+    e->has_icon = (e->icon_path[0] != '\0') ? 1u : 0u;
+    s_p67_w.struct_dirty = 1u;
+    return LUMINKIT_OK;
+}
+
+static int32_t p67_043_widget_refresh(const struct canopus_context_v1 *ctx,
+                                      int32_t widget_id,
+                                      const struct luminkit_widget_update_v1 *upd)
+{
+    uint32_t i;
+    (void)ctx;
+
+    if (widget_id <= 0 || upd == 0) return LUMINKIT_ERR_ARGUMENT;
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        struct p67_widget_entry *e = &s_p67_w.widgets[i];
+        if (e->used && e->widget_id == widget_id) {
+            uint8_t old_has_icon = e->has_icon;
+            uint8_t new_has_icon;
+
+            if (upd->title != 0) {
+                (void)luminkit_str_copy(e->title, sizeof(e->title), upd->title);
+            }
+            if (upd->subtitle != 0) {
+                (void)luminkit_str_copy(e->subtitle, sizeof(e->subtitle), upd->subtitle);
+            }
+            if (upd->icon_path != 0) {
+                (void)luminkit_str_copy(e->icon_path, sizeof(e->icon_path), upd->icon_path);
+            }
+            if (upd->payload != 0) {
+                p67_widget_copy_payload(e->payload_text, sizeof(e->payload_text),
+                                        upd->payload, upd->payload_len);
+            }
+            new_has_icon = (e->icon_path[0] != '\0') ? 1u : 0u;
+            if (new_has_icon != old_has_icon) {
+                s_p67_w.struct_dirty = 1u;
+            } else {
+                s_p67_w.visual_dirty = 1u;
+            }
+            return LUMINKIT_OK;
+        }
+    }
+    return LUMINKIT_ERR_NOTFOUND;
+}
+
+static int32_t p67_043_widget_detach(const struct canopus_context_v1 *ctx,
+                                     int32_t widget_id)
+{
+    uint32_t i;
+    (void)ctx;
+
+    if (widget_id <= 0) return LUMINKIT_ERR_ARGUMENT;
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        if (s_p67_w.widgets[i].used && s_p67_w.widgets[i].widget_id == widget_id) {
+            canopus_memset(&s_p67_w.widgets[i], 0, sizeof(s_p67_w.widgets[i]));
+            s_p67_w.struct_dirty = 1u;
+            return LUMINKIT_OK;
+        }
+    }
+    return LUMINKIT_ERR_NOTFOUND;
+}
+
 static int32_t p67_043_on_activate(const struct canopus_context_v1 *ctx)
 {
     canopus_memset(&s_p67_cc, 0, sizeof(s_p67_cc));
+    canopus_memset(&s_p67_w, 0, sizeof(s_p67_w));
     s_p67_cc.canopus_timer_id = -1;
     s_p67_cc.active = 1u;
+    s_p67_w.active = 1u;
 
     if (ctx != 0 && canopus_services_has(ctx, CANOPUS_SVC_TIME, 1) &&
         ctx->time != 0 && ctx->time->timer_create != 0 &&
@@ -518,9 +1027,12 @@ static int32_t p67_043_on_deactivate(const struct canopus_context_v1 *ctx)
 
     {
         void *cc_root = *(void *volatile *)(uintptr_t)P67_043_CC_ROOT_PTR_ADDR;
+        void *widget_list = *(void *volatile *)(uintptr_t)P67_043_WIDGET_LIST_ADDR;
         p67_unmount_grid_if_alive(cc_root);
+        p67_unmount_deck_if_alive(widget_list);
     }
     canopus_memset(&s_p67_cc, 0, sizeof(s_p67_cc));
+    canopus_memset(&s_p67_w, 0, sizeof(s_p67_w));
     s_p67_cc.canopus_timer_id = -1;
     return LUMINKIT_OK;
 }
@@ -681,7 +1193,7 @@ static const struct luminkit_target_adapter s_p67_043_adapter = {
         "Xiaomi Band 10 Pro",
         "3.101.043",
         "519307675665e4866d722a8119a98589c397b614ac3294cb87bfc86de45756ec",
-        LUMINKIT_BACKEND_STUB,     /* widget: API ready, firmware hook pending */
+        LUMINKIT_BACKEND_NATIVE,   /* widget: native p67 Widget Deck backend */
         LUMINKIT_BACKEND_BASELINE, /* notification: Canopus ctx->notify baseline */
         LUMINKIT_BACKEND_STUB,     /* super_island: API ready, firmware hook pending */
         LUMINKIT_BACKEND_NATIVE,   /* quick_tile: native p67 Control Center backend */
@@ -692,9 +1204,9 @@ static const struct luminkit_target_adapter s_p67_043_adapter = {
         0, /* on_prepare */
         p67_043_on_activate,
         p67_043_on_deactivate,
-        luminkit_stub_widget_attach,
-        luminkit_stub_widget_refresh,
-        luminkit_stub_widget_detach,
+        p67_043_widget_attach,
+        p67_043_widget_refresh,
+        p67_043_widget_detach,
         luminkit_target_baseline_notify_dispatch,
         luminkit_stub_notify_revoke,
         luminkit_stub_island_attach,

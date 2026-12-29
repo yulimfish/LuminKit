@@ -17,7 +17,7 @@
   - [`demo/luminkit_demo/`](demo/luminkit_demo/) — 伴生 Canopus 测试模块（用于联调模块间总线发现、能力查询与四域接口）
   - [`demo/quickapp-demo/`](demo/quickapp-demo/) — 伴生快应用调用示例（`@app-module/luminkit`）
 - **四大能力域**：
-  1. **小组件 (`widget`)**：注册 / 更新 / 注销小组件槽位与事件回调
+  1. **小组件 (`widget`)**：注册 / 更新 / 注销小组件槽位与交互回调（`LUMINKIT_WIDGET_ACTION_CLICK` / `LUMINKIT_WIDGET_ACTION_LONG_PRESS`）
   2. **通知 (`notification`)**：发送 / 标签替换 / 取消 / 配额查询（当前已接入 Canopus `ctx->notify` 基础桥接）
   3. **超级岛通知 (`super_island`)**：发布 / 更新进度与配色 / 关闭实时胶囊
   4. **控制中心快捷按钮 (`quick_tile`)**：注册 / 更新 / 状态同步 / 注销快捷开关，支持单击开关切换、长按进入页面、单击直接进入页面（`luminkit_open_page`）
@@ -61,9 +61,9 @@
 
 | 设备型号 | 代号 | Canopus Target ID | 状态 | 小组件 | 通知 | 超级岛 | 快捷按钮 | 快应用桥接 |
 |---|---|---|---|---|---|---|---|---|
-| **Xiaomi Band 10 Pro** | `p67` | [`xiaomi-band-10-pro-3.101.043`](targets/xiaomi-band-10-pro-3.101.043/README.md) | Mirage 通过 (`8/8` + 控制中心快捷按钮实测)，实机 `NOT_PROBED` | 桩实现(接口就绪) | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | **原生注入 (Mirage 实测)** | 已探测 `ADR-CAN-014`（待绑定 Feature 描述） |
-| **Xiaomi Band 11 (CN/NFC/TC)** | `q66` | [`xiaomi-band-11-4.100.211`](targets/xiaomi-band-11-4.100.211/README.md) | Mirage 通过 (`8/8` + 控制中心快捷按钮实测)，实机 `NOT_PROBED` | 桩实现(接口就绪) | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | **原生注入 (Mirage 实测)** | 待上游 Canopus 支持 q66 `ADR-CAN-014` |
-| **Xiaomi Band 11 (q66ys)** | `q66` | [`xiaomi-band-11-4.100.230`](targets/xiaomi-band-11-4.100.230/README.md) | Mirage 通过 (`8/8` + Manager UI + 快捷按钮实测)，实机 `NOT_PROBED` | 桩实现(接口就绪) | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | **原生注入 (Mirage 实测)** | 待上游 Canopus 支持 q66 `ADR-CAN-014` |
+| **Xiaomi Band 10 Pro** | `p67` | [`xiaomi-band-10-pro-3.101.043`](targets/xiaomi-band-10-pro-3.101.043/README.md) | Mirage 通过 (`8/8` + 快捷按钮 + 小组件实测)，实机 `NOT_PROBED` | **原生注入 (Mirage 实测)** | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | **原生注入 (Mirage 实测)** | 已探测 `ADR-CAN-014`（待绑定 Feature 描述） |
+| **Xiaomi Band 11 (CN/NFC/TC)** | `q66` | [`xiaomi-band-11-4.100.211`](targets/xiaomi-band-11-4.100.211/README.md) | Mirage 通过 (`8/8` + 快捷按钮 + 小组件实测)，实机 `NOT_PROBED` | **原生注入 (Mirage 实测)** | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | **原生注入 (Mirage 实测)** | 待上游 Canopus 支持 q66 `ADR-CAN-014` |
+| **Xiaomi Band 11 (q66ys)** | `q66` | [`xiaomi-band-11-4.100.230`](targets/xiaomi-band-11-4.100.230/README.md) | Mirage 通过 (`8/8` + Manager UI + 快捷按钮 + 小组件实测)，实机 `NOT_PROBED` | **原生注入 (Mirage 实测)** | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | **原生注入 (Mirage 实测)** | 待上游 Canopus 支持 q66 `ADR-CAN-014` |
 
 > **说明**：各固件目标使用精确 AP SHA-256 钉死与独立目标适配层，未实现的固件注入后端默认 fail-closed 返回 `LUMINKIT_ERR_NOT_IMPLEMENTED`，绝不猜测或越界调用未验证地址。Mirage 验收结果仅代表模拟器级证据，不等同于真机验收。
 
@@ -92,14 +92,17 @@ CANOPUS_ROOT=/Volumes/Yulimfish/Projects/Canopus sh scripts/package.sh --with-de
 ### 3. 基于真实 Mirage 模拟器运行端到端验证
 
 ```sh
-# p67 (Xiaomi Band 10 Pro 3.101.043) — 含控制中心快捷按钮交互验证
+# p67 (Xiaomi Band 10 Pro 3.101.043) — 快捷按钮 / 小组件交互验证
 python3 -u scripts/test-mirage.py 043 --tile-walk
+python3 -u scripts/test-mirage.py 043 --widget-walk
 
-# q66 (Xiaomi Band 11 4.100.211) — 含控制中心快捷按钮交互验证
+# q66 (Xiaomi Band 11 4.100.211) — 快捷按钮 / 小组件交互验证
 python3 -u scripts/test-mirage.py 211 --tile-walk
+python3 -u scripts/test-mirage.py 211 --widget-walk
 
-# q66ys (Xiaomi Band 11 4.100.230) — 含控制中心快捷按钮交互验证
+# q66ys (Xiaomi Band 11 4.100.230) — 快捷按钮 / 小组件交互验证
 python3 -u scripts/test-mirage.py 230 --tile-walk
+python3 -u scripts/test-mirage.py 230 --widget-walk
 ```
 
 详细固件下载、导入与模拟器调试流程见 [`docs/mirage-testing.md`](docs/mirage-testing.md)。

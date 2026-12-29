@@ -385,6 +385,10 @@ static void q66_mount_group(void *tiles_cont)
     s_q66_cc.visual_dirty = 0u;
 }
 
+static void q66_widget_on_activate(void);
+static void q66_widget_on_deactivate(void);
+static void q66_widget_tick(void);
+
 static void q66_ui_tick(const struct canopus_context_v1 *ctx,
                         int32_t timer_id,
                         void *user_data)
@@ -397,6 +401,8 @@ static void q66_ui_tick(const struct canopus_context_v1 *ctx,
     (void)user_data;
 
     if (!s_q66_cc.active) return;
+
+    q66_widget_tick();
 
     tiles_cont = q66_find_tiles_cont();
     if (tiles_cont == 0) {
@@ -446,6 +452,7 @@ static int32_t q66_tile_on_activate(const struct canopus_context_v1 *ctx)
     canopus_memset(&s_q66_cc, 0, sizeof(s_q66_cc));
     s_q66_cc.timer_id = -1;
     s_q66_cc.active = 1u;
+    q66_widget_on_activate();
 
     if (ctx != 0 && canopus_services_has(ctx, CANOPUS_SVC_TIME, 1) &&
         ctx->time != 0 && ctx->time->timer_create != 0 &&
@@ -476,6 +483,7 @@ static int32_t q66_tile_on_deactivate(const struct canopus_context_v1 *ctx)
         s_q66_cc.timer_id = -1;
     }
     q66_unmount_group_if_alive(q66_find_tiles_cont());
+    q66_widget_on_deactivate();
     canopus_memset(&s_q66_cc, 0, sizeof(s_q66_cc));
     s_q66_cc.timer_id = -1;
     return LUMINKIT_OK;

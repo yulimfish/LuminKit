@@ -15,7 +15,7 @@
 |---|---|---|
 | Module Bus Discovery (`luminkit/discover`, `ready`, `cmd`) | `READY` | Verified on Mirage with `luminkit_demo` |
 | Manager Config UI (`ctx->ui->set_entry`, no launcher app) | `READY` | Registered via `ctx->ui->set_entry`, persisted via `ctx->kv` (`flags = 0`) |
-| Widgets (`widget`) | `LUMINKIT_BACKEND_STUB` | Slot registry & ABI ready; firmware hook pending (`LUMINKIT_ERR_NOT_IMPLEMENTED`) |
+| Widgets (`widget`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 10 Pro Widget Deck (`s_widget_root @ 0x201100E0`, `s_widget_list @ 0x201100DC`), appends stacked `312px` interactive cards (`COMPACT`/`MEDIUM`/`LARGE`) with live `luminkit_widget_update()` and click/long-press callbacks using an allowlisted `FW_LVX_CONTENT_CREATE` sentinel as child 0 |
 | Notifications (`notification`) | `LUMINKIT_BACKEND_BASELINE` | Delegated to Canopus `ctx->notify` (`FW_NOTIFICATION_INSERT`); rich cancel stubbed |
 | Super Island (`super_island`) | `LUMINKIT_BACKEND_STUB` | Slot registry & ABI ready; firmware hook pending (`LUMINKIT_ERR_NOT_IMPLEMENTED`) |
 | Control Center Quick Tiles (`quick_tile`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 10 Pro Control Center injection (`s_cc_root @ 0x2010FE50`, `s_edit_mode @ 0x2010FE6C`), mounts 2-column `156x128` (`r=36`) grid preserving stock 9-tile Edit Mode invariant, supports toggle ON/OFF, long-press page entry, and single-click page entry (`FW_ACTIVITY_NAVIGATE`) |
@@ -23,6 +23,7 @@
 
 ## Recovered Firmware Anchors (Pinned AP SHA-256 `51930767...`)
 
+- `s_widget_root` (`0x201100E0`) & `s_widget_list` (`0x201100DC`): native Widget Deck `336x437` vertical flex-column list; LuminKit appends a clickable deck container whose child 0 uses allowlisted `FW_LVX_CONTENT_CREATE` (`0x5c`-byte object >= `0x4c`, `+0x48` bit 0 cleared) so stock scroll/pause `app_widget_view_set_active` (`0x0CA9CA44`) stays in-bounds without non-allowlisted flash addresses.
 - `page_main_create`: `0x0C504C20`, `page_main_destroy`: `0x0C504360`, Edit Mode handler: `0x0C504774` (`0x0C504896: cmp r0, #9` enforces stock 9-tile count across `active_grid_cont + hidden_grid_cont`)
 - `s_cc_root` SRAM slot: `0x2010FE50` (`lv_obj_t *`, vertical flex-column `xwin` root; also stored at `[0x2010FE70 + 0x00]`)
 - `s_edit_mode` SRAM flag: `0x2010FE6C` (`uint8_t`, `1` while Edit Mode is active; LuminKit hides its `s_lk_grid` child automatically while `1`)
@@ -41,8 +42,10 @@ CANOPUS_ROOT=/Volumes/Yulimfish/Projects/Canopus sh scripts/build.sh xiaomi-band
   - `python3 -u scripts/test-mirage.py 043`
   - `python3 -u scripts/test-mirage.py 043 --reverse-order`
   - `python3 -u scripts/test-mirage.py 043 --tile-walk`
+  - `python3 -u scripts/test-mirage.py 043 --widget-walk`
 - **Result**: **PASS**
   - Forward (`mode=discover`): `PASS 8/8 mode=discover target=xiaomi-band-10-pro-3.101.043 gen=1`
   - Reverse (`mode=ready`): `WAITING_FOR_LUMINKIT` -> `PASS 8/8 mode=ready target=xiaomi-band-10-pro-3.101.043 gen=1`
-  - **Control Center Quick Tile Walk (`--tile-walk`)**: Verified native 2-column rendering of `LK OFF / Hold:Page` (`demo_toggle`) and `LK Page / Tap:Open` (`demo_page`) in Band 10 Pro Control Center (`156x128`, `r=36`), single-click toggle `OFF ([34,34,34]) -> ON ([39,122,247] blue, LK ON / Active) -> OFF`, long-press page entry (`TILE_LONG_PRESS key=demo_toggle state=1 open_rc=0`, Flashlight opened `[255,255,255]`), single-click action page entry (`TILE_ACTION_CLICK key=demo_page open_rc=0`, Flashlight opened `[255,255,255]`), and stock Edit Mode enter/exit safety (`s_lk_grid` hides cleanly in Edit Mode and restores active state `[39,122,247]` on scroll-down after exit). Evidence: `/Volumes/Yulimfish/tmp/luminkit-emu/wave1-043-final/run.json`.
+  - **Control Center Quick Tile Walk (`--tile-walk`)**: Verified native 2-column rendering of `LK OFF / Hold:Page` (`demo_toggle`) and `LK Page / Tap:Open` (`demo_page`) in Band 10 Pro Control Center (`156x128`, `r=36`), single-click toggle `OFF ([34,34,34]) -> ON ([39,122,247] blue, LK ON / Active) -> OFF`, long-press page entry (`TILE_LONG_PRESS key=demo_toggle state=1 open_rc=0`, Flashlight opened `[255,255,255]`), single-click action page entry (`TILE_ACTION_CLICK key=demo_page open_rc=0`, Flashlight opened `[255,255,255]`), and stock Edit Mode enter/exit safety (`s_lk_grid` hides cleanly in Edit Mode and restores active state `[39,122,247]` on scroll-down after exit). Re-verified in Wave 2 (`/Volumes/Yulimfish/tmp/luminkit-emu/wave2-043-tile/run.json`).
+  - **Widget Deck Walk (`--widget-walk`)**: Verified native `LK Metric` (`Tap:Refresh` / `42`) and `LK Card` (`Tap:Open` / `Ready`) cards in `s_widget_list`, single-tap live metric refresh (`WIDGET_ACTION key=demo_metric code=0 count=1 rc=0`, visual `Updated` / `43`), long-press page entry (`WIDGET_ACTION key=demo_metric code=1 open_rc=0`, white Flashlight page), and `LK Card` tap navigation (`WIDGET_ACTION key=demo_card code=0 open_rc=0`, white Flashlight page). Evidence: `/Volumes/Yulimfish/tmp/luminkit-emu/wave2-043-widget-r2/run.json`.
 - **Boundary**: Emulator-level evidence only; interactive `p67` Canopus Manager UI touch walk (non-headless Supervisor) and physical device verification remain pending (`NOT_PROBED`).

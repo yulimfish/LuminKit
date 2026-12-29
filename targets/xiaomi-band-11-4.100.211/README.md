@@ -15,7 +15,7 @@
 |---|---|---|
 | Module Bus Discovery (`luminkit/discover`, `ready`, `cmd`) | `READY` | Verified on Mirage with `luminkit_demo` over encrypted CPC2 L2 install |
 | Manager Config UI (`ctx->ui->set_entry`, no launcher app) | `READY` | Registered via `ctx->ui->set_entry`, persisted via `ctx->kv` (`flags = 0`) |
-| Widgets (`widget`) | `LUMINKIT_BACKEND_STUB` | Slot registry & ABI ready; firmware hook pending (`LUMINKIT_ERR_NOT_IMPLEMENTED`) |
+| Widgets (`widget`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 11 Home Tileview widget page (`s_home_tileview @ 0x200C61A4`) inserted at `pages[1]` (1 swipe left from Watchface) using heap-allocated `page_desc` + allowlisted LVGL/heap APIs (`CANOPUS_SUP_HEAP_*`, `FW_LV_OBJECT_*`), supporting stacked interactive cards (`COMPACT`/`MEDIUM`/`LARGE`), live `luminkit_widget_update()`, click, and long-press |
 | Notifications (`notification`) | `LUMINKIT_BACKEND_BASELINE` | Delegated to Canopus `ctx->notify` (`FW_NOTIFICATION_INSERT`); rich cancel stubbed |
 | Super Island (`super_island`) | `LUMINKIT_BACKEND_STUB` | Slot registry & ABI ready; firmware hook pending (`LUMINKIT_ERR_NOT_IMPLEMENTED`) |
 | Control Center Quick Tiles (`quick_tile`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 11 Control Center injection (`s_ctrl_ctx @ 0x200C5C2C` -> `tile_btns[0] + 0x54` -> `parent + 0x04`), supports toggle ON/OFF, long-press page entry, and single-click page entry (`FW_ACTIVITY_NAVIGATE`) |
@@ -23,6 +23,7 @@
 
 ## Recovered Firmware Anchors (Pinned AP SHA-256 `88b17bc5...`)
 
+- `s_home_tileview` SRAM slot: `0x200C61A4` (`lvx_tileview_t *`: `+0x64 active_idx`, `+0x68 pages`, `+0x70 page_count`, `+0x78 view_cnt`, `+0x8d flags`)
 - `control_center_create`: `0x0C54EE7C` (Thumb)
 - `s_ctrl_ctx` SRAM slot: `0x200C5C2C` (`struct ctrl_ctx *`, `0x88` bytes)
   - `+0x54`: `lv_obj_t *tile_btns[0]` (`100x100` circular quick tile)
@@ -41,9 +42,11 @@ CANOPUS_ROOT=/Volumes/Yulimfish/Projects/Canopus sh scripts/build.sh xiaomi-band
 - **Commands**:
   - `python3 -u scripts/test-mirage.py 211 --reverse-order`
   - `python3 -u scripts/test-mirage.py 211 --tile-walk`
+  - `python3 -u scripts/test-mirage.py 211 --widget-walk`
 - **Result**: **PASS**
   - `bootstrap-result.txt`: `target=xiaomi-band-11-4.100.211`, `result=0`, `exec_ok=true`
   - Delivered `luminkit-0.1.0.canopus` and `luminkit_demo-0.1.0.canopus` over real AstroBox encrypted CPC2 Layer 2 (`install kind=canopus`)
   - Reverse-order run: `WAITING_FOR_LUMINKIT` -> `PASS 8/8 mode=ready target=xiaomi-band-11-4.100.211 gen=1`
   - **Control Center Quick Tile Walk (`--tile-walk`)**: Verified native rendering of `LK OFF` (`demo_toggle`) and `LK Page` (`demo_page`) directly below stock `设置` in Band 11 Control Center, single-click toggle `OFF -> ON (#277AF7 blue, centered ON badge) -> OFF`, long-press page entry (`TILE_LONG_PRESS key=demo_toggle state=1 open_rc=0`, Flashlight page opened), and single-click action page entry (`TILE_ACTION_CLICK key=demo_page open_rc=0`, Flashlight page opened). Evidence: `/Volumes/Yulimfish/tmp/luminkit-emu/wave1-211-final/run.json`.
+  - **Widget Page Walk (`--widget-walk`)**: Swiped left from Watchface to injected `LuminKit` Widget Page (`pages[1]`), verified `LK Metric` (`Tap:Refresh` / `42`) and `LK Card` (`Tap:Open` / `Ready`), single-tap live refresh (`WIDGET_ACTION key=demo_metric code=0 count=1 rc=0`, visual `Updated` / `43`), long-press Flashlight launch (`WIDGET_ACTION key=demo_metric code=1 open_rc=0`), and `LK Card` click Flashlight launch (`WIDGET_ACTION key=demo_card code=0 open_rc=0`). Evidence: `/Volumes/Yulimfish/tmp/luminkit-emu/wave2-211-widget/run.json`.
 - **Boundary**: Emulator-level evidence only; physical device verification remains `NOT_PROBED`.

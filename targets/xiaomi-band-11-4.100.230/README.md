@@ -15,7 +15,7 @@
 |---|---|---|
 | Module Bus Discovery (`luminkit/discover`, `ready`, `cmd`) | `READY` | Verified on Mirage with `luminkit_demo` over encrypted CPC2 L2 install |
 | Manager Config UI (`ctx->ui->set_entry`, no launcher app) | `READY` | Registered via `ctx->ui->set_entry`, persisted via `ctx->kv` (`flags = 0`) |
-| Widgets (`widget`) | `LUMINKIT_BACKEND_STUB` | Slot registry & ABI ready; firmware hook pending (`LUMINKIT_ERR_NOT_IMPLEMENTED`) |
+| Widgets (`widget`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 11 Home Tileview widget page (`s_home_tileview @ 0x200C5DFC`) inserted at `pages[1]` (1 swipe left from Watchface) using heap-allocated `page_desc` + allowlisted LVGL/heap APIs (`CANOPUS_SUP_HEAP_*`, `FW_LV_OBJECT_*`), supporting stacked interactive cards (`COMPACT`/`MEDIUM`/`LARGE`), live `luminkit_widget_update()`, click, and long-press |
 | Notifications (`notification`) | `LUMINKIT_BACKEND_BASELINE` | Delegated to Canopus `ctx->notify` (`FW_NOTIFICATION_INSERT`); rich cancel stubbed |
 | Super Island (`super_island`) | `LUMINKIT_BACKEND_STUB` | Slot registry & ABI ready; firmware hook pending (`LUMINKIT_ERR_NOT_IMPLEMENTED`) |
 | Control Center Quick Tiles (`quick_tile`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 11 Control Center injection (`s_ctrl_ctx @ 0x200C5684` -> `tile_btns[0] + 0x54` -> `parent + 0x04`), supports toggle ON/OFF, long-press page entry, and single-click page entry (`FW_ACTIVITY_NAVIGATE`) |
@@ -23,6 +23,7 @@
 
 ## Recovered Firmware Anchors (Pinned AP SHA-256 `44388c5a...`)
 
+- `s_home_tileview` SRAM slot: `0x200C5DFC` (`lvx_tileview_t *`: `+0x64 active_idx`, `+0x68 pages`, `+0x70 page_count`, `+0x78 view_cnt`, `+0x8d flags`)
 - `control_center_create`: `0x0C54A494` (Thumb)
 - `s_ctrl_ctx` SRAM slot: `0x200C5684` (`struct ctrl_ctx *`, `0x88` bytes)
   - `+0x54`: `lv_obj_t *tile_btns[0]` (`100x100` circular quick tile)
@@ -41,10 +42,12 @@ CANOPUS_ROOT=/Volumes/Yulimfish/Projects/Canopus sh scripts/build.sh xiaomi-band
 - **Commands**:
   - `python3 -u scripts/test-mirage.py 230 --ui-walk`
   - `python3 -u scripts/test-mirage.py 230 --tile-walk`
+  - `python3 -u scripts/test-mirage.py 230 --widget-walk`
 - **Result**: **PASS**
   - `bootstrap-result.txt`: `target=xiaomi-band-11-4.100.230`, `result=0`, `exec_ok=true`
   - Delivered `luminkit-0.1.0.canopus` and `luminkit_demo-0.1.0.canopus` over real AstroBox encrypted CPC2 Layer 2 (`install kind=canopus`)
   - `demo_probe.txt`: `PASS 8/8 mode=discover target=xiaomi-band-11-4.100.230 gen=1` (verifies `luminkit/discover`, `luminkit/cmd`, 4-domain lifecycles, and `unregister_owner`)
   - **Manager UI Interactive Walk (`--ui-walk`)**: Opened Launcher -> Canopus Manager -> Modules -> `luminkit` -> `打开界面 (LuminKit 配置)`, verified crisp Chinese `i18n.bin` rendering with zero label truncation on `212x520`, toggled `探针日志` switch ON via real LVGL touch, opened `适配详情` (`ROUTE_DETAILS` with distinct page key `2u` resetting scroll to top), and returned via title back to `ROUTE_MAIN`.
-  - **Control Center Quick Tile Walk (`--tile-walk`)**: Verified native rendering of `LK OFF` (`demo_toggle`) and `LK Page` (`demo_page`) below stock `设置`, single-click toggle `OFF -> ON (#277AF7 blue, centered ON badge) -> OFF`, long-press page entry (`TILE_LONG_PRESS key=demo_toggle state=1 open_rc=0`), and single-click action page entry (`TILE_ACTION_CLICK key=demo_page open_rc=0`). Evidence: `/Volumes/Yulimfish/tmp/luminkit-emu/wave1-230-final/run.json`.
+  - **Control Center Quick Tile Walk (`--tile-walk`)**: Verified native rendering of `LK OFF` (`demo_toggle`) and `LK Page` (`demo_page`) below stock `设置`, single-click toggle `OFF -> ON (#277AF7 blue, centered ON badge) -> OFF`, long-press page entry (`TILE_LONG_PRESS key=demo_toggle state=1 open_rc=0`), and single-click action page entry (`TILE_ACTION_CLICK key=demo_page open_rc=0`). Re-verified in Wave 2 (`/Volumes/Yulimfish/tmp/luminkit-emu/wave2-230-tile/run.json`).
+  - **Widget Page Walk (`--widget-walk`)**: Swiped left from Watchface to injected `LuminKit` Widget Page (`pages[1]`), verified `LK Metric` (`Tap:Refresh` / `42`) and `LK Card` (`Tap:Open` / `Ready`), single-tap live refresh (`WIDGET_ACTION key=demo_metric code=0 count=1 rc=0`, visual `Updated` / `43`), long-press Flashlight launch (`WIDGET_ACTION key=demo_metric code=1 open_rc=0`), and `LK Card` click Flashlight launch (`WIDGET_ACTION key=demo_card code=0 open_rc=0`). Evidence: `/Volumes/Yulimfish/tmp/luminkit-emu/wave2-230-widget/run.json`.
 - **Boundary**: Emulator-level evidence only; live non-dry-run `ctx->notify` popup rendering and physical device verification remain `NOT_PROBED`.

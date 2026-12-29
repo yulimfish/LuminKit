@@ -104,7 +104,10 @@ if (luminkit_query_caps(&s_lk, &caps) == LUMINKIT_OK) {
 Key rules:
 - `(owner_id, widget_key)` must be unique (`LUMINKIT_ERR_EXIST` on duplicate).
 - Capacity: `LUMINKIT_MAX_WIDGETS` (16).
-- Set `LUMINKIT_WIDGET_FLAG_DRY_RUN` to test registration/update/unregistration against the in-memory slot registry before native firmware hooks are active.
+- Size classes (`enum luminkit_widget_size`): `COMPACT` (1), `MEDIUM` (2), `LARGE` (3).
+- Layouts (`enum luminkit_widget_layout`): `CARD` (1), `METRIC` (2), `LIST` (3), `CUSTOM` (4). For `METRIC`/`CARD` layouts, `payload` (`payload_len` UTF-8 bytes) renders as the primary value/summary text below `title` and `subtitle`, and can be refreshed live via `luminkit_widget_update()`.
+- Interactive callbacks: set `LUMINKIT_WIDGET_FLAG_INTERACTIVE` and `on_action(widget_id, action_code, user_data)` to receive `LUMINKIT_WIDGET_ACTION_CLICK` (`0u`) and `LUMINKIT_WIDGET_ACTION_LONG_PRESS` (`1u`) on the LVGL UI thread (e.g., to update the widget live via `luminkit_widget_update()` or open a destination page via `luminkit_open_page()`).
+- Set `LUMINKIT_WIDGET_FLAG_DRY_RUN` to test registration/update/unregistration against the in-memory slot registry without mounting a native widget card.
 
 ### 4.2 Notifications (`notify_*`)
 

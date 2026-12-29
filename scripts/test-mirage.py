@@ -444,6 +444,82 @@ def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
                 raise RuntimeError(f"p67 LuminKit tile did not restore active state after Edit Mode exit (rgb={restored_rgb}, {s_restored})")
             record["tile_walk"] = "passed"
             record["tile_shots_dir"] = str(shots)
+        elif args.widget_walk:
+            shots = work / "widget-shots"
+            shots.mkdir(parents=True, exist_ok=True)
+            sys.path.insert(0, str(canopus_root / "scripts/emu"))
+            from ui_pages import png_rows
+
+            def wtake(name):
+                p = shots / f"{name}.png"
+                run_ctl(miragectl, args.library, "screenshot", device, p)
+                return p
+
+            def wrgb(path, x, y):
+                rows, bpp = png_rows(path)
+                return list(rows[y][x * bpp:x * bpp + 3])
+
+            def find_lk_card_band(rows, bpp, pred, min_y=80):
+                ys = [
+                    y for y in range(min_y, len(rows) - 30)
+                    if pred(rows[y][22 * bpp:22 * bpp + 3])
+                    and max(rows[y][34 * bpp:34 * bpp + 3]) < 70
+                ]
+                if len(ys) < 20:
+                    return None
+                return ys[len(ys) // 2]
+
+            # Swipe LEFT from Watchface to open Widget Deck, then scroll to bottom for LuminKit cards
+            run_ctl(miragectl, args.library, "tap", device, 168, 240, check=False)
+            time.sleep(0.8)
+            run_ctl(miragectl, args.library, "swipe", device, 300, 240, 20, 240, 300)
+            time.sleep(1.8)
+            s_init = None
+            metric_y = None
+            card_y = None
+            for _ in range(10):
+                run_ctl(miragectl, args.library, "swipe", device, 168, 410, 168, 70, 350)
+                time.sleep(1.0)
+                s_init = wtake("widget-01-initial")
+                rows, bpp = png_rows(s_init)
+                metric_y = find_lk_card_band(rows, bpp, lambda c: c[1] >= 140 and c[2] >= 90 and c[0] < 70)
+                if metric_y is not None:
+                    card_y = find_lk_card_band(rows, bpp, lambda c: c[2] >= 190 and c[1] >= 80 and c[0] < 70,
+                                               min_y=metric_y + 60)
+                if metric_y is not None and card_y is not None:
+                    break
+            if metric_y is None or card_y is None:
+                raise RuntimeError(f"p67 LuminKit widgets not found after scrolling (metric_y={metric_y}, card_y={card_y}, {s_init})")
+            record["p67_metric_y"] = metric_y
+            record["p67_card_y"] = card_y
+
+            # 1. Single tap LK Metric -> counter updates 42 -> 43
+            run_ctl(miragectl, args.library, "tap", device, 168, metric_y)
+            time.sleep(1.2)
+            wtake("widget-02-metric-clicked")
+
+            # 2. Long press LK Metric (1200ms) -> opens Flashlight page
+            run_ctl(miragectl, args.library, "swipe", device, 168, metric_y, 168, metric_y, 1200)
+            time.sleep(1.8)
+            s_lp = wtake("widget-03-long-press-page")
+            lp_rgb = wrgb(s_lp, 168, 240)
+            record["widget_long_press_rgb"] = lp_rgb
+            if min(lp_rgb) < 200 or min(wrgb(s_lp, 80, 120)) < 200:
+                raise RuntimeError(f"p67 widget long press did not open Flashlight page (rgb={lp_rgb}, {s_lp})")
+
+            # 3. Swipe right back to Widget Deck, then single tap LK Card -> opens Flashlight page
+            run_ctl(miragectl, args.library, "swipe", device, 15, 240, 310, 240, 300)
+            time.sleep(1.5)
+            run_ctl(miragectl, args.library, "tap", device, 168, card_y)
+            time.sleep(1.8)
+            s_card = wtake("widget-04-card-click-page")
+            card_rgb = wrgb(s_card, 168, 240)
+            record["widget_card_click_rgb"] = card_rgb
+            if min(card_rgb) < 200 or min(wrgb(s_card, 80, 120)) < 200:
+                raise RuntimeError(f"p67 widget card click did not open Flashlight page (rgb={card_rgb}, {s_card})")
+
+            record["widget_walk"] = "passed"
+            record["widget_shots_dir"] = str(shots)
         else:
             record["status_final"] = drv("status")
 
@@ -470,6 +546,15 @@ def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
             ):
                 if marker not in probe:
                     raise RuntimeError(f"Missing tile_walk probe marker '{marker}' in: {probe!r}")
+        if args.widget_walk:
+            for marker in (
+                "LIVE_WIDGETS metric=",
+                "WIDGET_ACTION key=demo_metric code=0 count=1 rc=0",
+                "WIDGET_ACTION key=demo_metric code=1 open_rc=0",
+                "WIDGET_ACTION key=demo_card code=0 open_rc=0",
+            ):
+                if marker not in probe:
+                    raise RuntimeError(f"Missing widget_walk probe marker '{marker}' in: {probe!r}")
         if "slot0=" not in record["status_final"] or "slot1=" not in record["status_final"]:
             raise RuntimeError(f"Missing active module slots in final status: {record['status_final']}")
 
@@ -698,6 +783,73 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
             record["tile_walk"] = "passed"
             record["tile_shots_dir"] = str(tshots)
 
+        if args.widget_walk:
+            wshots = work / "widget-shots"
+            wshots.mkdir(parents=True, exist_ok=True)
+            sys.path.insert(0, str(canopus_root / "scripts/emu"))
+            from ui_pages import png_rows
+
+            def wtake(name):
+                p = wshots / f"{name}.png"
+                run_ctl(miragectl, args.library, "screenshot", device, p)
+                return p
+
+            def wrgb(path, x, y):
+                rows, bpp = png_rows(path)
+                return list(rows[y][x * bpp:x * bpp + 3])
+
+            # Wake Watchface -> swipe LEFT once (pages[1] = LuminKit Widgets)
+            run_ctl(miragectl, args.library, "tap", device, 106, 20)
+            time.sleep(1.0)
+            run_ctl(miragectl, args.library, "swipe", device, 198, 260, 10, 260, 300)
+            time.sleep(1.8)
+            s_winit = wtake("widget-01-initial")
+            m_accent = wrgb(s_winit, 20, 128)
+            c_accent = wrgb(s_winit, 20, 264)
+            record["widget_metric_accent_rgb"] = m_accent
+            record["widget_card_accent_rgb"] = c_accent
+            if m_accent[1] < 140 or c_accent[2] < 180:
+                raise RuntimeError(f"q66 LuminKit Widget page accents missing (metric={m_accent}, card={c_accent}, {s_winit})")
+
+            # 1. Single tap LK Metric (106, 128) -> updates counter 42 -> 43
+            run_ctl(miragectl, args.library, "tap", device, 106, 128)
+            time.sleep(1.2)
+            wtake("widget-02-metric-clicked")
+
+            # 2. Long press LK Metric (106, 128) for 1200ms -> opens Flashlight page
+            run_ctl(miragectl, args.library, "swipe", device, 106, 128, 106, 128, 1200)
+            time.sleep(1.8)
+            s_wlp = wtake("widget-03-long-press-page")
+            wlp_rgb = wrgb(s_wlp, 106, 260)
+            record["widget_long_press_rgb"] = wlp_rgb
+            if min(wlp_rgb) < 200:
+                raise RuntimeError(f"q66 widget long press did not open Flashlight page (rgb={wlp_rgb}, {s_wlp})")
+
+            # 3. Swipe right back to LuminKit Widgets, tap LK Card (106, 264) -> opens Flashlight page
+            run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
+            time.sleep(1.8)
+            run_ctl(miragectl, args.library, "tap", device, 106, 264)
+            time.sleep(1.8)
+            s_wcard = wtake("widget-04-card-click-page")
+            wcard_rgb = wrgb(s_wcard, 106, 260)
+            record["widget_card_click_rgb"] = wcard_rgb
+            if min(wcard_rgb) < 200:
+                raise RuntimeError(f"q66 widget card click did not open Flashlight page (rgb={wcard_rgb}, {s_wcard})")
+
+            # 4. Return to Watchface (2 right swipes), then swipe RIGHT once -> verify Control Center intact
+            run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
+            time.sleep(1.5)
+            run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
+            time.sleep(1.5)
+            run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
+            time.sleep(1.5)
+            s_cc = wtake("widget-05-cc-intact")
+            if s_cc.stat().st_size < 4000:
+                raise RuntimeError(f"q66 Control Center looks blank after widget injection ({s_cc})")
+
+            record["widget_walk"] = "passed"
+            record["widget_shots_dir"] = str(wshots)
+
         run_ctl(miragectl, args.library, "shutdown", device)
         time.sleep(2)
 
@@ -729,6 +881,15 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
             ):
                 if marker not in probe:
                     raise RuntimeError(f"Missing tile_walk probe marker '{marker}' in: {probe!r}")
+        if args.widget_walk:
+            for marker in (
+                "LIVE_WIDGETS metric=",
+                "WIDGET_ACTION key=demo_metric code=0 count=1 rc=0",
+                "WIDGET_ACTION key=demo_metric code=1 open_rc=0",
+                "WIDGET_ACTION key=demo_card code=0 open_rc=0",
+            ):
+                if marker not in probe:
+                    raise RuntimeError(f"Missing widget_walk probe marker '{marker}' in: {probe!r}")
 
         record["status"] = "passed"
         print(f"PASS q66 {args.target} ({expected_mode}): {probe.strip()}")
@@ -759,6 +920,8 @@ def main():
                         help="On q66, walk Canopus Manager -> luminkit -> LuminKit Settings and capture screenshots")
     parser.add_argument("--tile-walk", action="store_true",
                         help="Open Control Center and verify Quick Tile toggle, long-press page entry, and action-click page entry")
+    parser.add_argument("--widget-walk", action="store_true",
+                        help="Open Widget surface/page and verify native Widget rendering, click refresh, and page entry")
     parser.add_argument("--keep-device", action="store_true")
     args = parser.parse_args()
 
