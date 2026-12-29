@@ -115,7 +115,9 @@ Key rules:
 Key rules:
 - Baseline backend delegates to Canopus `ctx->notify->post` / `post_with_icon`.
 - `LUMINKIT_NOTIFY_FLAG_REPLACE_TAG` reuses the tracked slot for `(owner_id, tag)`.
+- Because baseline `ctx->notify` notifications are fire-and-forget (not revocable), when all 16 tracking slots are occupied by baseline entries, LuminKit FIFO-evicts the oldest baseline entry instead of permanently returning `LUMINKIT_ERR_NOMEM`. Dry-run and future native revocable notification slots remain strictly bounded at `LUMINKIT_MAX_NOTIFS` (16).
 - `CANOPUS_NOTIFY_HAPTIC_SKIPPED` from Canopus is treated as success.
+- If the active Supervisor omits `CANOPUS_SVC_NOTIFY` (e.g. headless test builds), LuminKit probes this at activation and reports `LUMINKIT_BACKEND_UNSUPPORTED` rather than falsely claiming `BASELINE`.
 
 ### 4.3 Super Island (`island_*`)
 
@@ -148,6 +150,11 @@ Key rules:
 ## 5. Bus Command Envelope Fallback (`luminkit/cmd`)
 
 Callers that prefer not to retain a C vtable pointer (such as Rust modules without a C FFI wrapper) can publish a `struct luminkit_cmd_msg_v1` directly on `LUMINKIT_BUS_TOPIC_CMD` (`"luminkit/cmd"`). LuminKit executes the operation synchronously and stores the return code in `msg.reply->result`.
+
+As of **ABI 1.1**, all 15 service operations are supported over `luminkit/cmd`:
+`QUERY_CAPS` (1), `WIDGET_REG` (2), `WIDGET_UNREG` (3), `NOTIFY_POST` (4), `ISLAND_PUBLISH` (5), `ISLAND_DISMISS` (6), `TILE_REG` (7), `TILE_SET_STATE` (8), `TILE_UNREG` (9), `UNREG_OWNER` (10), `WIDGET_UPDATE` (11), `NOTIFY_CANCEL` (12), `NOTIFY_QUERY_QUOTA` (13), `ISLAND_UPDATE` (14), and `TILE_UPDATE` (15).
+
+> **Reentrancy reminder**: Never publish on `luminkit/cmd` from inside a `ctx->bus` callback (such as `luminkit/ready`) — Canopus rejects recursive bus publishes with `CANOPUS_SVC_ERR_BUSY`. Use the direct `struct luminkit_service_v1 *` pointer carried in `luminkit/ready` instead.
 
 ---
 

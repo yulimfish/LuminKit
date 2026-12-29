@@ -28,7 +28,7 @@ extern "C" {
 /* -------------------------------------------------------------------------- */
 
 #define LUMINKIT_ABI_MAJOR 1u
-#define LUMINKIT_ABI_MINOR 0u
+#define LUMINKIT_ABI_MINOR 1u
 
 #define LUMINKIT_MAGIC_SERVICE  UINT32_C(0x314B4D4C) /* "LMK1" */
 #define LUMINKIT_MAGIC_DISCOVER UINT32_C(0x444B4D4C) /* "LMKD" */
@@ -431,16 +431,22 @@ struct luminkit_stop_event_v1 {
 /* Optional command-envelope dispatch over LUMINKIT_BUS_TOPIC_CMD for callers
  * that prefer message-oriented invocation over caching the C vtable. */
 enum luminkit_cmd_op {
-    LUMINKIT_CMD_QUERY_CAPS      = 1u,
-    LUMINKIT_CMD_WIDGET_REG      = 2u,
-    LUMINKIT_CMD_WIDGET_UNREG    = 3u,
-    LUMINKIT_CMD_NOTIFY_POST     = 4u,
-    LUMINKIT_CMD_ISLAND_PUBLISH  = 5u,
-    LUMINKIT_CMD_ISLAND_DISMISS  = 6u,
-    LUMINKIT_CMD_TILE_REG        = 7u,
-    LUMINKIT_CMD_TILE_SET_STATE  = 8u,
-    LUMINKIT_CMD_TILE_UNREG      = 9u,
-    LUMINKIT_CMD_UNREG_OWNER     = 10u,
+    LUMINKIT_CMD_QUERY_CAPS         = 1u,
+    LUMINKIT_CMD_WIDGET_REG         = 2u,
+    LUMINKIT_CMD_WIDGET_UNREG       = 3u,
+    LUMINKIT_CMD_NOTIFY_POST        = 4u,
+    LUMINKIT_CMD_ISLAND_PUBLISH     = 5u,
+    LUMINKIT_CMD_ISLAND_DISMISS     = 6u,
+    LUMINKIT_CMD_TILE_REG           = 7u,
+    LUMINKIT_CMD_TILE_SET_STATE     = 8u,
+    LUMINKIT_CMD_TILE_UNREG         = 9u,
+    LUMINKIT_CMD_UNREG_OWNER        = 10u,
+    /* Added in ABI 1.1 */
+    LUMINKIT_CMD_WIDGET_UPDATE      = 11u,
+    LUMINKIT_CMD_NOTIFY_CANCEL      = 12u,
+    LUMINKIT_CMD_NOTIFY_QUERY_QUOTA = 13u,
+    LUMINKIT_CMD_ISLAND_UPDATE      = 14u,
+    LUMINKIT_CMD_TILE_UPDATE        = 15u,
 };
 
 struct luminkit_cmd_reply_v1 {

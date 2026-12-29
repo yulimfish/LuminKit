@@ -125,6 +125,25 @@ static void on_cmd(const struct canopus_context_v1 *ctx,
     case LUMINKIT_CMD_UNREG_OWNER:
         rc = svc->unregister_owner(gen, (const char *)msg->in_data);
         break;
+    case LUMINKIT_CMD_WIDGET_UPDATE:
+        rc = svc->widget_update(gen, msg->handle_id,
+                                (const struct luminkit_widget_update_v1 *)msg->in_data);
+        break;
+    case LUMINKIT_CMD_NOTIFY_CANCEL:
+        rc = svc->notify_cancel(gen, msg->handle_id);
+        break;
+    case LUMINKIT_CMD_NOTIFY_QUERY_QUOTA:
+        rc = svc->notify_query_quota(gen,
+                                     (struct luminkit_notification_quota_v1 *)msg->out_data);
+        break;
+    case LUMINKIT_CMD_ISLAND_UPDATE:
+        rc = svc->island_update(gen, msg->handle_id,
+                                (const struct luminkit_island_update_v1 *)msg->in_data);
+        break;
+    case LUMINKIT_CMD_TILE_UPDATE:
+        rc = svc->tile_update(gen, msg->handle_id,
+                              (const struct luminkit_tile_update_v1 *)msg->in_data);
+        break;
     default:
         rc = LUMINKIT_ERR_ARGUMENT;
         break;
@@ -135,8 +154,6 @@ static void on_cmd(const struct canopus_context_v1 *ctx,
 
 int32_t luminkit_bus_start(const struct canopus_context_v1 *ctx)
 {
-    struct luminkit_ready_event_v1 ready_evt;
-
     s_bus_ready = 0;
     s_discover_sub = -1;
     s_cmd_sub = -1;
@@ -159,6 +176,18 @@ int32_t luminkit_bus_start(const struct canopus_context_v1 *ctx)
     }
 
     s_bus_ready = 1;
+    return LUMINKIT_OK;
+}
+
+void luminkit_bus_announce_ready(const struct canopus_context_v1 *ctx)
+{
+    struct luminkit_ready_event_v1 ready_evt;
+
+    if (!s_bus_ready || !luminkit_core_is_active()) return;
+    if (!canopus_services_has(ctx, CANOPUS_SVC_BUS, 1) ||
+        ctx->bus == 0 || ctx->bus->publish == 0) {
+        return;
+    }
 
     ready_evt.magic = LUMINKIT_MAGIC_READY;
     ready_evt.struct_size = sizeof(ready_evt);
@@ -168,7 +197,6 @@ int32_t luminkit_bus_start(const struct canopus_context_v1 *ctx)
     ready_evt.service = luminkit_core_service();
     (void)ctx->bus->publish(ctx, LUMINKIT_BUS_TOPIC_READY,
                             &ready_evt, sizeof(ready_evt));
-    return LUMINKIT_OK;
 }
 
 void luminkit_bus_stop(const struct canopus_context_v1 *ctx)

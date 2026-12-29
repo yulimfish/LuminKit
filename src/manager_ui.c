@@ -112,6 +112,21 @@ static int32_t add_action(const struct canopus_context_v1 *ctx,
     return ctx->ui->action_row(tree, key, &props);
 }
 
+static void format_abi_version(char *out)
+{
+    char a[12];
+    char b[12];
+    uint32_t i = 0u;
+    uint32_t j = 0u;
+    luminkit_u32_to_str(a, LUMINKIT_ABI_MAJOR);
+    luminkit_u32_to_str(b, LUMINKIT_ABI_MINOR);
+    while (a[j] != '\0') out[i++] = a[j++];
+    out[i++] = '.';
+    j = 0u;
+    while (b[j] != '\0') out[i++] = b[j++];
+    out[i] = '\0';
+}
+
 static void format_ratio(char *out, uint32_t count, uint32_t cap)
 {
     char a[12];
@@ -142,11 +157,13 @@ static int32_t render_main(const struct canopus_context_v1 *ctx,
     struct canopus_ui_section_props_v1 sec2 = {
         sizeof(sec2), sec_gates, str_len_ui(sec_gates),
     };
+    char abi_buf[24];
     int32_t rc;
 
     luminkit_core_get_config(&cfg);
     luminkit_core_get_summary(&sum);
     luminkit_quickapp_get_status(&qa);
+    format_abi_version(abi_buf);
 
     rc = ctx->ui->section(tree, 10u, &sec1);
     if (rc == CANOPUS_UI_OK) {
@@ -155,7 +172,7 @@ static int32_t render_main(const struct canopus_context_v1 *ctx,
         rc = add_status(ctx, tree, 11u, LK_TR(ctx, ROW_TARGET, "Target"), target);
     }
     if (rc == CANOPUS_UI_OK) {
-        rc = add_status(ctx, tree, 12u, LK_TR(ctx, ROW_ABI, "LuminKit ABI"), "1.0");
+        rc = add_status(ctx, tree, 12u, LK_TR(ctx, ROW_ABI, "LuminKit ABI"), abi_buf);
     }
     if (rc == CANOPUS_UI_OK) {
         const char *bus_val = sum.bus_ready ? LK_TR(ctx, VAL_READY, "Ready")
@@ -163,8 +180,16 @@ static int32_t render_main(const struct canopus_context_v1 *ctx,
         rc = add_status(ctx, tree, 13u, LK_TR(ctx, ROW_BUS, "Module Bus"), bus_val);
     }
     if (rc == CANOPUS_UI_OK) {
-        const char *qa_val = qa.svc_present ? LK_TR(ctx, VAL_CANOPUS_SVC, "Canopus SVC")
-                                            : LK_TR(ctx, VAL_PENDING_Q66, "Pending (q66)");
+        const char *qa_val;
+        if (!cfg.quickapp_enabled) {
+            qa_val = LK_TR(ctx, VAL_OFF, "Disabled");
+        } else if (qa.feature_bound) {
+            qa_val = LK_TR(ctx, VAL_READY, "Ready");
+        } else if (qa.svc_present) {
+            qa_val = LK_TR(ctx, VAL_CANOPUS_SVC, "Canopus SVC");
+        } else {
+            qa_val = backend_label(ctx, qa.backend_state);
+        }
         rc = add_status(ctx, tree, 14u, LK_TR(ctx, ROW_QUICKAPP, "QuickApp Bridge"), qa_val);
     }
     if (rc == CANOPUS_UI_OK) rc = ctx->ui->end(tree);
@@ -244,7 +269,7 @@ static int32_t render_details(const struct canopus_context_v1 *ctx,
         }
         if (rc == CANOPUS_UI_OK) {
             rc = add_status(ctx, tree, 33u, LK_TR(ctx, ROW_NOTIFY, "Notifications"),
-                            backend_label(ctx, adapter->info.notify_backend));
+                            backend_label(ctx, sum.notify_backend));
         }
         if (rc == CANOPUS_UI_OK) {
             rc = add_status(ctx, tree, 34u, LK_TR(ctx, ROW_ISLAND, "Super Island"),
@@ -253,6 +278,10 @@ static int32_t render_details(const struct canopus_context_v1 *ctx,
         if (rc == CANOPUS_UI_OK) {
             rc = add_status(ctx, tree, 35u, LK_TR(ctx, ROW_TILE, "Quick Tiles"),
                             backend_label(ctx, adapter->info.tile_backend));
+        }
+        if (rc == CANOPUS_UI_OK) {
+            rc = add_status(ctx, tree, 36u, LK_TR(ctx, ROW_QUICKAPP, "QuickApp Bridge"),
+                            backend_label(ctx, sum.quickapp_backend));
         }
     }
     if (rc == CANOPUS_UI_OK) rc = ctx->ui->end(tree);
@@ -298,13 +327,14 @@ static int32_t render_page(const struct canopus_context_v1 *ctx,
     struct canopus_ui_navigation_page_props_v1 page = {
         sizeof(page), title, str_len_ui(title),
     };
+    uint32_t page_key = (s_route == ROUTE_MAIN) ? 1u : 2u;
     int32_t rc;
 
     if (ctx == 0 || ctx->ui == 0 || ui == 0) return CANOPUS_UI_ERR_ARGUMENT;
     rc = ctx->ui->tree_begin(ui, &tree);
     if (rc != CANOPUS_UI_OK) return rc;
 
-    rc = ctx->ui->navigation_page(tree, 1u, &page);
+    rc = ctx->ui->navigation_page(tree, page_key, &page);
     if (rc == CANOPUS_UI_OK) {
         rc = (s_route == ROUTE_MAIN) ? render_main(ctx, tree)
                                      : render_details(ctx, tree);

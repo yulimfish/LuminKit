@@ -5,7 +5,7 @@
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Canopus ABI](https://img.shields.io/badge/Canopus_ABI-2-brightgreen.svg)](Canopus.toml)
-[![LuminKit ABI](https://img.shields.io/badge/LuminKit_ABI-1.0-informational.svg)](include/luminkit_abi.h)
+[![LuminKit ABI](https://img.shields.io/badge/LuminKit_ABI-1.1-informational.svg)](include/luminkit_abi.h)
 
 ---
 
@@ -61,9 +61,9 @@
 
 | 设备型号 | 代号 | Canopus Target ID | 状态 | 小组件 | 通知 | 超级岛 | 快捷按钮 | 快应用桥接 |
 |---|---|---|---|---|---|---|---|---|
-| **Xiaomi Band 10 Pro** | `p67` | [`xiaomi-band-10-pro-3.101.043`](targets/xiaomi-band-10-pro-3.101.043/README.md) | Mirage 通过 (`6/6`)，实机 `NOT_PROBED` | 桩实现(接口就绪) | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | 桩实现(接口就绪) | 已探测 `ADR-CAN-014`（待绑定 Feature 描述） |
-| **Xiaomi Band 11 (CN/NFC/TC)** | `q66` | [`xiaomi-band-11-4.100.211`](targets/xiaomi-band-11-4.100.211/README.md) | Mirage 通过 (`6/6`)，实机 `NOT_PROBED` | 桩实现(接口就绪) | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | 桩实现(接口就绪) | 待上游 Canopus 支持 q66 `ADR-CAN-014` |
-| **Xiaomi Band 11 (q66ys)** | `q66` | [`xiaomi-band-11-4.100.230`](targets/xiaomi-band-11-4.100.230/README.md) | Mirage 通过 (`6/6`)，实机 `NOT_PROBED` | 桩实现(接口就绪) | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | 桩实现(接口就绪) | 待上游 Canopus 支持 q66 `ADR-CAN-014` |
+| **Xiaomi Band 10 Pro** | `p67` | [`xiaomi-band-10-pro-3.101.043`](targets/xiaomi-band-10-pro-3.101.043/README.md) | Mirage 通过 (`8/8` 正/逆序)，实机 `NOT_PROBED` | 桩实现(接口就绪) | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | 桩实现(接口就绪) | 已探测 `ADR-CAN-014`（待绑定 Feature 描述） |
+| **Xiaomi Band 11 (CN/NFC/TC)** | `q66` | [`xiaomi-band-11-4.100.211`](targets/xiaomi-band-11-4.100.211/README.md) | Mirage 通过 (`8/8` 逆序)，实机 `NOT_PROBED` | 桩实现(接口就绪) | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | 桩实现(接口就绪) | 待上游 Canopus 支持 q66 `ADR-CAN-014` |
+| **Xiaomi Band 11 (q66ys)** | `q66` | [`xiaomi-band-11-4.100.230`](targets/xiaomi-band-11-4.100.230/README.md) | Mirage 通过 (`8/8` + Manager UI 实测)，实机 `NOT_PROBED` | 桩实现(接口就绪) | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | 桩实现(接口就绪) | 待上游 Canopus 支持 q66 `ADR-CAN-014` |
 
 > **说明**：各固件目标使用精确 AP SHA-256 钉死与独立目标适配层，未实现的固件注入后端默认 fail-closed 返回 `LUMINKIT_ERR_NOT_IMPLEMENTED`，绝不猜测或越界调用未验证地址。Mirage 验收结果仅代表模拟器级证据，不等同于真机验收。
 

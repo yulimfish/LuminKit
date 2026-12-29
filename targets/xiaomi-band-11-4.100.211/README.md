@@ -30,11 +30,9 @@ CANOPUS_ROOT=/Volumes/Yulimfish/Projects/Canopus sh scripts/build.sh xiaomi-band
 ## Mirage Emulator Verification Record (Emulator-Level Evidence Only)
 
 - **Firmware Imported**: `miwear.watch.q66nfc_v4.100.211_full_ccb3eabf` (external drive library `/Volumes/Yulimfish/tmp/luminkit-mirage-library`)
-- **Command**: `python3 -u scripts/test-mirage.py 211`
+- **Command**: `python3 -u scripts/test-mirage.py 211 --reverse-order`
 - **Result**: **PASS**
   - `bootstrap-result.txt`: `target=xiaomi-band-11-4.100.211`, `result=0`, `exec_ok=true`
   - Delivered `luminkit-0.1.0.canopus` and `luminkit_demo-0.1.0.canopus` over real AstroBox encrypted CPC2 Layer 2 (`install kind=canopus`)
-  - `slot0`: `luminkit` -> `state:13` (`BOOT_RESIDENT`), `class:1`, `ver:1`, `err:0`
-  - `slot1`: `luminkit_demo` -> `state:9` (`ACTIVE`), `class:0`, `ver:1`, `err:0`
-  - `demo_probe.txt`: `PASS 6/6 target=xiaomi-band-11-4.100.211 gen=1`
-- **Boundary**: Verified Band 11 production installer bootstrap, encrypted CPC2 L2 package delivery, custom ELF32 loading within section budget, activation, inter-module `ctx->bus` discovery, capability query, fail-closed stubbing, and 4-domain dry-run lifecycles. Full Manager UI touch walk and physical device verification remain pending.
+  - Activated `luminkit_demo` before `luminkit`: `demo_probe.txt` recorded `WAITING_FOR_LUMINKIT` followed by `PASS 8/8 mode=ready target=xiaomi-band-11-4.100.211 gen=1`
+- **Boundary**: Verified Band 11 production installer bootstrap, encrypted CPC2 L2 package delivery, custom ELF32 loading within section budget, reverse-order `luminkit/ready` activation, capability query, fail-closed stubbing, 4-domain dry-run lifecycles, and `unregister_owner`. Physical device verification remains `NOT_PROBED`.

@@ -12,6 +12,7 @@ extern "C" {
 #endif
 
 int32_t luminkit_bus_start(const struct canopus_context_v1 *ctx);
+void luminkit_bus_announce_ready(const struct canopus_context_v1 *ctx);
 void luminkit_bus_stop(const struct canopus_context_v1 *ctx);
 int luminkit_bus_is_ready(void);
 

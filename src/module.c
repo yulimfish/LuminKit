@@ -60,6 +60,11 @@ static int32_t luminkit_activate(const struct canopus_context_v1 *ctx)
     /* Register Manager-only configuration page (no launcher icon). */
     (void)luminkit_manager_ui_register(ctx);
 
+    /* Announce readiness only after bus, QuickApp probe, bridge state, and
+     * Manager UI are initialized so synchronous luminkit/ready callbacks see
+     * accurate capabilities (including LUMINKIT_CAP_BUS_DISCOVERY). */
+    luminkit_bus_announce_ready(ctx);
+
     if (ctx != 0 && ctx->log != 0 && ctx->log->info != 0) {
         ctx->log->info(ctx, "luminkit: activated");
     }
@@ -106,4 +111,9 @@ static const struct canopus_module_descriptor_v1 s_descriptor = {
 
 #ifndef LUMINKIT_HOST_TEST
 CANOPUS_MODULE_ENTRY(s_descriptor)
+#else
+const struct canopus_module_descriptor_v1 *luminkit_host_descriptor(void)
+{
+    return &s_descriptor;
+}
 #endif

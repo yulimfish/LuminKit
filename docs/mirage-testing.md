@@ -72,17 +72,18 @@ CANOPUS_ROOT=/Volumes/Yulimfish/Projects/Canopus sh scripts/package.sh --with-de
 Then run real Mirage verification per target:
 
 ```sh
-# p67 (Xiaomi Band 10 Pro 3.101.043)
+# p67 (Xiaomi Band 10 Pro 3.101.043) — forward & reverse activation order
 python3 -u scripts/test-mirage.py 043
+python3 -u scripts/test-mirage.py 043 --reverse-order
 
 # q66 (Xiaomi Band 11 4.100.211)
-python3 -u scripts/test-mirage.py 211
+python3 -u scripts/test-mirage.py 211 --reverse-order
 
-# q66ys (Xiaomi Band 11 4.100.230)
-python3 -u scripts/test-mirage.py 230
+# q66ys (Xiaomi Band 11 4.100.230) — including Canopus Manager UI walk & screenshots
+python3 -u scripts/test-mirage.py 230 --ui-walk
 ```
 
-Each run creates a fresh isolated Mirage device, boots the exact firmware, loads Canopus Supervisor, installs and activates **both** `luminkit` and `luminkit_demo`, verifies inter-module bus discovery + capability query + 4-domain contracts via `demo_probe.txt` (`PASS 6/6 target=<target_id>`), tears down the temporary device, and writes structured evidence to `/Volumes/Yulimfish/tmp/luminkit-emu/<target>-<timestamp>/run.json`.
+Each run creates a fresh isolated Mirage device, boots the exact firmware, loads Canopus Supervisor, installs and activates **both** `luminkit` and `luminkit_demo`, verifies inter-module bus discovery (or async `luminkit/ready` in `--reverse-order`) + capability query + `luminkit/cmd` + 4-domain contracts + owner bulk cleanup via `demo_probe.txt` (`PASS 8/8 mode=<discover|ready> target=<target_id>`), optionally walks Canopus Manager -> `luminkit` -> "LuminKit Settings" with `--ui-walk`, tears down the temporary device, and writes structured evidence to `/Volumes/Yulimfish/tmp/luminkit-emu/<target>-<timestamp>/run.json`.
 
 ---
 

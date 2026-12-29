@@ -22,6 +22,7 @@
 #include "luminkit_target.h"
 
 extern void luminkit_host_set_target_adapter(const struct luminkit_target_adapter *a);
+extern const struct canopus_module_descriptor_v1 *luminkit_host_descriptor(void);
 
 /* -------------------------------------------------------------------------- */
 /* Fake Canopus Supervisor Services (Bus, KV, Notify, UI, QuickApp, FS)       */
@@ -53,13 +54,12 @@ static struct {
     int last_notify_vibrate;
     struct canopus_ui_entry_v1 ui_entry;
     int ui_entry_set;
-    int ui_tree_open;
-    int ui_tree_depth;
     int ui_tree_commits;
-    int ui_tree_aborts;
-    int ui_node_count;
+    struct canopus_ui_snapshot_v1 last_snapshot;
+    uint32_t last_page_key;
     int launcher_register_calls;
     int quickapp_register_calls;
+    int native_notify_revokes;
     char probe_buf[2048];
     uint32_t probe_len;
 } F;
@@ -107,6 +107,7 @@ static int32_t fake_bus_publish(const struct canopus_context_v1 *ctx,
                                 uint32_t len)
 {
     int i;
+    int32_t dispatched = 0;
     if (F.bus_dispatching) return CANOPUS_SVC_ERR_BUSY;
     if (!topic || strlen(topic) == 0 || strlen(topic) >= 32) {
         return CANOPUS_SVC_ERR_ARGUMENT;
@@ -116,10 +117,11 @@ static int32_t fake_bus_publish(const struct canopus_context_v1 *ctx,
         if (F.subs[i].used &&
             (strcmp(F.subs[i].topic, "*") == 0 || strcmp(F.subs[i].topic, topic) == 0)) {
             F.subs[i].cb(ctx, topic, payload, len, F.subs[i].user_data);
+            dispatched++;
         }
     }
     F.bus_dispatching = 0;
-    return 0;
+    return dispatched;
 }
 
 static int fake_kv_get_bool(const struct canopus_context_v1 *ctx, const char *key, int def)
@@ -208,82 +210,39 @@ static int32_t fake_fs_close(const struct canopus_context_v1 *ctx, int32_t fd)
     return 0;
 }
 
-static int32_t fake_ui_tree_begin(struct canopus_ui_context_v1 *ui, struct canopus_ui_tree_v1 **out)
+static int32_t real_ui_backend_apply(void *cookie,
+                                     const struct canopus_ui_snapshot_v1 *snapshot)
 {
-    (void)ui;
-    assert(!F.ui_tree_open);
-    F.ui_tree_open = 1;
-    F.ui_tree_depth = 0;
-    F.ui_node_count = 0;
-    *out = (struct canopus_ui_tree_v1 *)(uintptr_t)0x1234u;
-    return CANOPUS_UI_OK;
-}
-
-static int32_t fake_ui_tree_commit(struct canopus_ui_tree_v1 *tree)
-{
-    (void)tree;
-    assert(F.ui_tree_open);
-    assert(F.ui_tree_depth == 0);
-    F.ui_tree_open = 0;
+    (void)cookie;
+    assert(snapshot != NULL);
+    assert(snapshot->node_count > 0u && snapshot->node_count <= CANOPUS_UI_MAX_NODES);
+    assert(snapshot->string_used <= CANOPUS_UI_STRING_CAPACITY);
+    assert(snapshot->nodes[0].type == CANOPUS_UI_NODE_NAVIGATION_PAGE);
     F.ui_tree_commits++;
+    F.last_snapshot = *snapshot;
+    F.last_page_key = snapshot->nodes[0].key;
     return CANOPUS_UI_OK;
 }
 
-static void fake_ui_tree_abort(struct canopus_ui_tree_v1 *tree)
-{
-    (void)tree;
-    F.ui_tree_open = 0;
-    F.ui_tree_aborts++;
-}
+static const struct canopus_ui_backend_v1 s_real_ui_backend = {
+    sizeof(struct canopus_ui_backend_v1),
+    CANOPUS_UI_ABI_MAJOR,
+    CANOPUS_UI_ABI_MINOR,
+    0u,
+    real_ui_backend_apply,
+    0,
+};
 
-static int32_t fake_ui_end(struct canopus_ui_tree_v1 *tree)
-{
-    (void)tree;
-    assert(F.ui_tree_depth > 0);
-    F.ui_tree_depth--;
-    return CANOPUS_UI_OK;
-}
+struct ui_event_bridge {
+    const struct canopus_context_v1 *ctx;
+    struct canopus_ui_context_v1 *ui;
+};
 
-static int32_t fake_ui_nav_page(struct canopus_ui_tree_v1 *tree, uint32_t key,
-                                const struct canopus_ui_navigation_page_props_v1 *props)
+static int32_t bridge_ui_event(void *cookie, const struct canopus_ui_event_v1 *event)
 {
-    (void)tree; (void)key; assert(props != NULL);
-    F.ui_tree_depth++;
-    F.ui_node_count++;
-    return CANOPUS_UI_OK;
-}
-
-static int32_t fake_ui_section(struct canopus_ui_tree_v1 *tree, uint32_t key,
-                               const struct canopus_ui_section_props_v1 *props)
-{
-    (void)tree; (void)key; assert(props != NULL);
-    F.ui_tree_depth++;
-    F.ui_node_count++;
-    return CANOPUS_UI_OK;
-}
-
-static int32_t fake_ui_status_row(struct canopus_ui_tree_v1 *tree, uint32_t key,
-                                  const struct canopus_ui_status_row_props_v1 *props)
-{
-    (void)tree; (void)key; assert(props != NULL);
-    F.ui_node_count++;
-    return CANOPUS_UI_OK;
-}
-
-static int32_t fake_ui_switch_row(struct canopus_ui_tree_v1 *tree, uint32_t key,
-                                  const struct canopus_ui_switch_row_props_v1 *props)
-{
-    (void)tree; (void)key; assert(props != NULL);
-    F.ui_node_count++;
-    return CANOPUS_UI_OK;
-}
-
-static int32_t fake_ui_action_row(struct canopus_ui_tree_v1 *tree, uint32_t key,
-                                  const struct canopus_ui_action_row_props_v1 *props)
-{
-    (void)tree; (void)key; assert(props != NULL);
-    F.ui_node_count++;
-    return CANOPUS_UI_OK;
+    struct ui_event_bridge *b = (struct ui_event_bridge *)cookie;
+    assert(F.ui_entry_set && F.ui_entry.on_event != NULL);
+    return F.ui_entry.on_event(b->ctx, b->ui, event, F.ui_entry.user_data);
 }
 
 static int32_t fake_ui_set_entry(const struct canopus_context_v1 *ctx,
@@ -294,6 +253,11 @@ static int32_t fake_ui_set_entry(const struct canopus_context_v1 *ctx,
         F.ui_entry_set = 0;
         memset(&F.ui_entry, 0, sizeof(F.ui_entry));
     } else {
+        assert(entry->struct_size == sizeof(*entry));
+        assert(entry->on_open != NULL);
+        if (entry->label != NULL) {
+            assert(strlen(entry->label) < CANOPUS_UI_ENTRY_LABEL_MAX);
+        }
         F.ui_entry_set = 1;
         F.ui_entry = *entry;
     }
@@ -360,15 +324,18 @@ static struct canopus_context_v1 make_ctx(const char *target_id, int with_quicka
     s_fs_obj.write = fake_fs_write;
     s_fs_obj.close = fake_fs_close;
 
-    s_ui_obj.tree_begin = fake_ui_tree_begin;
-    s_ui_obj.tree_commit = fake_ui_tree_commit;
-    s_ui_obj.tree_abort = fake_ui_tree_abort;
-    s_ui_obj.end = fake_ui_end;
-    s_ui_obj.navigation_page = fake_ui_nav_page;
-    s_ui_obj.section = fake_ui_section;
-    s_ui_obj.status_row = fake_ui_status_row;
-    s_ui_obj.switch_row = fake_ui_switch_row;
-    s_ui_obj.action_row = fake_ui_action_row;
+    s_ui_obj.capabilities = canopus_ui_context_capabilities;
+    s_ui_obj.tree_begin = canopus_ui_tree_begin;
+    s_ui_obj.tree_commit = canopus_ui_tree_commit;
+    s_ui_obj.tree_abort = canopus_ui_tree_abort;
+    s_ui_obj.end = canopus_ui_end;
+    s_ui_obj.navigation_page = canopus_ui_navigation_page;
+    s_ui_obj.section = canopus_ui_section;
+    s_ui_obj.text = canopus_ui_text;
+    s_ui_obj.status_row = canopus_ui_status_row;
+    s_ui_obj.button = canopus_ui_button;
+    s_ui_obj.action_row = canopus_ui_action_row;
+    s_ui_obj.switch_row = canopus_ui_switch_row;
     s_ui_obj.set_entry = fake_ui_set_entry;
 
     s_launcher_obj.register_app = fake_launcher_register_app;
@@ -409,9 +376,13 @@ static void consumer_on_ready(const struct canopus_context_v1 *ctx,
     assert(luminkit_client_bind_ready_event(payload, len, &s_async_client) == LUMINKIT_OK);
     memset(&caps, 0, sizeof(caps));
     caps.struct_size = sizeof(caps);
-    /* Direct vtable call inside ready callback must succeed without bus reentrancy! */
+    /* Direct vtable call inside ready callback must succeed without bus reentrancy
+     * AND must already see LUMINKIT_CAP_BUS_DISCOVERY set! */
     assert(luminkit_query_caps(&s_async_client, &caps) == LUMINKIT_OK);
     assert(caps.abi_major == LUMINKIT_ABI_MAJOR);
+    assert((caps.supported_mask & LUMINKIT_CAP_BUS_DISCOVERY) != 0u);
+    /* Recursive bus publish inside callback must fail with BUSY. */
+    assert(ctx->bus->publish(ctx, LUMINKIT_BUS_TOPIC_DISCOVER, &caps, sizeof(caps)) == CANOPUS_SVC_ERR_BUSY);
 }
 
 static void consumer_on_stop(const struct canopus_context_v1 *ctx,
@@ -438,10 +409,11 @@ static void test_lifecycle_and_target_guard(void)
     assert(luminkit_core_prepare(&ctx, luminkit_target_get()) == LUMINKIT_ERR_STATE);
     assert(luminkit_core_activate(&ctx, luminkit_target_get()) == LUMINKIT_ERR_STATE);
 
-    /* Correct target succeeds */
+    /* Correct target succeeds; double activation fails closed */
     ctx = make_ctx("host-test", 0);
     assert(luminkit_core_prepare(&ctx, luminkit_target_get()) == LUMINKIT_OK);
     assert(luminkit_core_activate(&ctx, luminkit_target_get()) == LUMINKIT_OK);
+    assert(luminkit_core_activate(&ctx, luminkit_target_get()) == LUMINKIT_ERR_STATE);
     assert(luminkit_core_is_active());
     assert(luminkit_core_generation() == 1u);
 
@@ -484,12 +456,16 @@ static void test_bus_discovery_and_cmd(void)
     /* Discovery before LuminKit is active returns NOTFOUND */
     assert(luminkit_client_discover(&ctx, &client) == LUMINKIT_ERR_NOTFOUND);
 
-    /* Activate LuminKit + Bus */
-    assert(luminkit_core_activate(&ctx, luminkit_target_get()) == LUMINKIT_OK);
-    assert(luminkit_bus_start(&ctx) == LUMINKIT_OK);
-    luminkit_core_set_bridge_state(1u, 0u, LUMINKIT_BACKEND_STUB);
+    /* Activate via real module.c descriptor so ordering between bus_start,
+     * quickapp_start, core_set_bridge_state, manager_ui, and bus_announce_ready
+     * is genuinely verified! */
+    const struct canopus_module_descriptor_v1 *desc = luminkit_host_descriptor();
+    assert(desc->flags == 0u);
+    assert(desc->prepare(&ctx) == LUMINKIT_OK);
+    assert(desc->activate(&ctx) == LUMINKIT_OK);
     assert(s_ready_event_seen == 1);
     assert(luminkit_client_is_bound(&s_async_client));
+    assert(F.launcher_register_calls == 0);
 
     /* Synchronous discovery after activation */
     assert(luminkit_client_discover(&ctx, &client) == LUMINKIT_OK);
@@ -504,7 +480,7 @@ static void test_bus_discovery_and_cmd(void)
     bad_req.abi_major = 99u;
     bad_req.abi_minor = 0u;
     bad_req.reply = &bad_reply;
-    assert(ctx.bus->publish(&ctx, LUMINKIT_BUS_TOPIC_DISCOVER, &bad_req, sizeof(bad_req)) == 0);
+    assert(ctx.bus->publish(&ctx, LUMINKIT_BUS_TOPIC_DISCOVER, &bad_req, sizeof(bad_req)) == 1);
     assert(bad_reply.status == LUMINKIT_ERR_ABI_MISMATCH);
     assert(bad_reply.service == 0);
 
@@ -521,15 +497,121 @@ static void test_bus_discovery_and_cmd(void)
     cmd_msg.op = LUMINKIT_CMD_QUERY_CAPS;
     cmd_msg.out_data = &caps;
     cmd_msg.reply = &cmd_reply;
-    assert(ctx.bus->publish(&ctx, LUMINKIT_BUS_TOPIC_CMD, &cmd_msg, sizeof(cmd_msg)) == 0);
+    assert(ctx.bus->publish(&ctx, LUMINKIT_BUS_TOPIC_CMD, &cmd_msg, sizeof(cmd_msg)) == 1);
     assert(cmd_reply.result == LUMINKIT_OK);
     assert(strcmp(caps.target_id, "host-test") == 0);
     assert((caps.supported_mask & LUMINKIT_CAP_BUS_DISCOVERY) != 0u);
 
-    /* Teardown publishes stopping event and invalidates stale client */
-    luminkit_bus_stop(&ctx);
+    /* Exercise ABI 1.1 extended command envelope ops: widget/island/tile update,
+     * notify cancel & quota query. */
+    struct luminkit_widget_desc_v1 wdesc;
+    struct luminkit_widget_update_v1 wupd;
+    struct luminkit_notification_req_v1 nreq;
+    struct luminkit_notification_quota_v1 nquota;
+    struct luminkit_island_desc_v1 idesc;
+    struct luminkit_island_update_v1 iupd;
+    struct luminkit_tile_desc_v1 tdesc;
+    struct luminkit_tile_update_v1 tupd;
+
+    memset(&wdesc, 0, sizeof(wdesc));
+    wdesc.struct_size = sizeof(wdesc);
+    wdesc.owner_id = "cmd_mod";
+    wdesc.widget_key = "cw1";
+    wdesc.title = "CmdW";
+    wdesc.size_class = LUMINKIT_WIDGET_SIZE_COMPACT;
+    wdesc.layout_kind = LUMINKIT_WIDGET_LAYOUT_CARD;
+    wdesc.flags = LUMINKIT_WIDGET_FLAG_DRY_RUN;
+    cmd_msg.op = LUMINKIT_CMD_WIDGET_REG;
+    cmd_msg.in_data = &wdesc;
+    cmd_msg.out_data = 0;
+    assert(ctx.bus->publish(&ctx, LUMINKIT_BUS_TOPIC_CMD, &cmd_msg, sizeof(cmd_msg)) == 1);
+    int32_t cwid = cmd_reply.result;
+    assert(cwid > 0);
+
+    memset(&wupd, 0, sizeof(wupd));
+    wupd.struct_size = sizeof(wupd);
+    wupd.title = "CmdW2";
+    cmd_msg.op = LUMINKIT_CMD_WIDGET_UPDATE;
+    cmd_msg.handle_id = cwid;
+    cmd_msg.in_data = &wupd;
+    assert(ctx.bus->publish(&ctx, LUMINKIT_BUS_TOPIC_CMD, &cmd_msg, sizeof(cmd_msg)) == 1);
+    assert(cmd_reply.result == LUMINKIT_OK);
+
+    memset(&nreq, 0, sizeof(nreq));
+    nreq.struct_size = sizeof(nreq);
+    nreq.owner_id = "cmd_mod";
+    nreq.title = "CmdN";
+    nreq.body = "Body";
+    nreq.flags = LUMINKIT_NOTIFY_FLAG_DRY_RUN;
+    cmd_msg.op = LUMINKIT_CMD_NOTIFY_POST;
+    cmd_msg.in_data = &nreq;
+    assert(ctx.bus->publish(&ctx, LUMINKIT_BUS_TOPIC_CMD, &cmd_msg, sizeof(cmd_msg)) == 1);
+    int32_t cnid = cmd_reply.result;
+    assert(cnid > 0);
+
+    memset(&nquota, 0, sizeof(nquota));
+    nquota.struct_size = sizeof(nquota);
+    cmd_msg.op = LUMINKIT_CMD_NOTIFY_QUERY_QUOTA;
+    cmd_msg.in_data = 0;
+    cmd_msg.out_data = &nquota;
+    assert(ctx.bus->publish(&ctx, LUMINKIT_BUS_TOPIC_CMD, &cmd_msg, sizeof(cmd_msg)) == 1);
+    assert(cmd_reply.result == LUMINKIT_OK && nquota.active_tracked == 1u);
+
+    cmd_msg.op = LUMINKIT_CMD_NOTIFY_CANCEL;
+    cmd_msg.handle_id = cnid;
+    cmd_msg.out_data = 0;
+    assert(ctx.bus->publish(&ctx, LUMINKIT_BUS_TOPIC_CMD, &cmd_msg, sizeof(cmd_msg)) == 1);
+    assert(cmd_reply.result == LUMINKIT_OK);
+
+    memset(&idesc, 0, sizeof(idesc));
+    idesc.struct_size = sizeof(idesc);
+    idesc.owner_id = "cmd_mod";
+    idesc.island_key = "ci1";
+    idesc.title = "CmdI";
+    idesc.template_kind = LUMINKIT_ISLAND_TPL_PILL;
+    idesc.flags = LUMINKIT_ISLAND_FLAG_DRY_RUN;
+    cmd_msg.op = LUMINKIT_CMD_ISLAND_PUBLISH;
+    cmd_msg.in_data = &idesc;
+    assert(ctx.bus->publish(&ctx, LUMINKIT_BUS_TOPIC_CMD, &cmd_msg, sizeof(cmd_msg)) == 1);
+    int32_t ciid = cmd_reply.result;
+    assert(ciid > 0);
+
+    memset(&iupd, 0, sizeof(iupd));
+    iupd.struct_size = sizeof(iupd);
+    iupd.title = "CmdI2";
+    cmd_msg.op = LUMINKIT_CMD_ISLAND_UPDATE;
+    cmd_msg.handle_id = ciid;
+    cmd_msg.in_data = &iupd;
+    assert(ctx.bus->publish(&ctx, LUMINKIT_BUS_TOPIC_CMD, &cmd_msg, sizeof(cmd_msg)) == 1);
+    assert(cmd_reply.result == LUMINKIT_OK);
+
+    memset(&tdesc, 0, sizeof(tdesc));
+    tdesc.struct_size = sizeof(tdesc);
+    tdesc.owner_id = "cmd_mod";
+    tdesc.tile_key = "ct1";
+    tdesc.label = "CmdT";
+    tdesc.tile_kind = LUMINKIT_TILE_KIND_ACTION;
+    tdesc.flags = LUMINKIT_TILE_FLAG_DRY_RUN;
+    cmd_msg.op = LUMINKIT_CMD_TILE_REG;
+    cmd_msg.in_data = &tdesc;
+    assert(ctx.bus->publish(&ctx, LUMINKIT_BUS_TOPIC_CMD, &cmd_msg, sizeof(cmd_msg)) == 1);
+    int32_t ctid = cmd_reply.result;
+    assert(ctid > 0);
+
+    memset(&tupd, 0, sizeof(tupd));
+    tupd.struct_size = sizeof(tupd);
+    tupd.label = "CmdT2";
+    tupd.has_state = 1u;
+    tupd.state = LUMINKIT_TILE_STATE_ACTIVE;
+    cmd_msg.op = LUMINKIT_CMD_TILE_UPDATE;
+    cmd_msg.handle_id = ctid;
+    cmd_msg.in_data = &tupd;
+    assert(ctx.bus->publish(&ctx, LUMINKIT_BUS_TOPIC_CMD, &cmd_msg, sizeof(cmd_msg)) == 1);
+    assert(cmd_reply.result == LUMINKIT_OK);
+
+    /* Teardown via real module.c descriptor publishes stopping event and invalidates stale client */
+    assert(desc->deactivate(&ctx) == LUMINKIT_OK);
     assert(s_stop_event_seen == 1);
-    assert(luminkit_core_deactivate(&ctx) == LUMINKIT_OK);
     assert(luminkit_query_caps(&client, &caps) == LUMINKIT_ERR_STATE);
 }
 
@@ -585,6 +667,8 @@ static void test_four_domains_and_edge_cases(void)
 
     memset(&wupd, 0, sizeof(wupd));
     wupd.struct_size = sizeof(wupd);
+    wupd.title = "";
+    assert(luminkit_widget_update(&client, ids[0], &wupd) == LUMINKIT_ERR_ARGUMENT);
     wupd.title = "Weather 24C";
     assert(luminkit_widget_update(&client, ids[0], &wupd) == LUMINKIT_OK);
     assert(luminkit_widget_update(&client, 99999, &wupd) == LUMINKIT_ERR_NOTFOUND);
@@ -639,6 +723,33 @@ static void test_four_domains_and_edge_cases(void)
     /* Non-dry-run cancel hits stub */
     assert(luminkit_notify_cancel(&client, n1) == LUMINKIT_ERR_NOT_IMPLEMENTED);
 
+    /* Baseline notifications > LUMINKIT_MAX_NOTIFS must FIFO-evict instead of permanently
+     * returning LUMINKIT_ERR_NOMEM. */
+    nreq.tag = 0;
+    nreq.icon_path = 0;
+    nreq.flags = 0u;
+    for (i = 0u; i < LUMINKIT_MAX_NOTIFS + 8u; i++) {
+        assert(luminkit_notify_post(&client, &nreq) > 0);
+    }
+    assert(luminkit_notify_query_quota(&client, &nquota) == LUMINKIT_OK);
+    assert(nquota.active_tracked == LUMINKIT_MAX_NOTIFS);
+    assert(nquota.posted_total == 2u + LUMINKIT_MAX_NOTIFS + 8u);
+
+    /* Clear owner notifications and verify strictly bounded dry-run notification table */
+    assert(luminkit_unregister_owner(&client, "mod_a") == (int32_t)(LUMINKIT_MAX_WIDGETS + LUMINKIT_MAX_NOTIFS));
+    nreq.flags = LUMINKIT_NOTIFY_FLAG_DRY_RUN;
+    for (i = 0u; i < LUMINKIT_MAX_NOTIFS; i++) {
+        assert(luminkit_notify_post(&client, &nreq) > 0);
+    }
+    assert(luminkit_notify_post(&client, &nreq) == LUMINKIT_ERR_NOMEM);
+    assert(luminkit_unregister_owner(&client, "mod_a") == (int32_t)LUMINKIT_MAX_NOTIFS);
+
+    /* Re-register one widget and one baseline notification for mod_a cleanup test below */
+    wdesc.widget_key = "w_keep";
+    assert(luminkit_widget_register(&client, &wdesc) > 0);
+    nreq.flags = 0u;
+    assert(luminkit_notify_post(&client, &nreq) > 0);
+
     /* --- 3. Super Island domain --- */
     memset(&idesc, 0, sizeof(idesc));
     idesc.struct_size = sizeof(idesc);
@@ -660,6 +771,9 @@ static void test_four_domains_and_edge_cases(void)
     assert(iid > 0);
     memset(&iupd, 0, sizeof(iupd));
     iupd.struct_size = sizeof(iupd);
+    iupd.title = "";
+    assert(luminkit_island_update(&client, iid, &iupd) == LUMINKIT_ERR_ARGUMENT);
+    iupd.title = 0;
     iupd.progress_permille = 800u;
     iupd.update_mask = LUMINKIT_ISLAND_UPD_PROGRESS;
     assert(luminkit_island_update(&client, iid, &iupd) == LUMINKIT_OK);
@@ -681,6 +795,8 @@ static void test_four_domains_and_edge_cases(void)
     assert(luminkit_tile_set_state(&client, tid, LUMINKIT_TILE_STATE_ACTIVE) == LUMINKIT_OK);
     memset(&tupd, 0, sizeof(tupd));
     tupd.struct_size = sizeof(tupd);
+    tupd.label = "";
+    assert(luminkit_tile_update(&client, tid, &tupd) == LUMINKIT_ERR_ARGUMENT);
     tupd.label = "Focus On";
     tupd.has_state = 1u;
     tupd.state = LUMINKIT_TILE_STATE_BUSY;
@@ -688,7 +804,7 @@ static void test_four_domains_and_edge_cases(void)
 
     /* Bulk cleanup removes only mod_a resources and keeps mod_b's tile */
     int32_t removed = luminkit_unregister_owner(&client, "mod_a");
-    assert(removed == (int32_t)(LUMINKIT_MAX_WIDGETS + 2u)); /* 16 widgets + 1 island + 1 notif */
+    assert(removed == 3); /* 1 widget + 1 island + 1 notif */
     assert(luminkit_tile_set_state(&client, tid, LUMINKIT_TILE_STATE_INACTIVE) == LUMINKIT_OK);
     assert(luminkit_tile_unregister(&client, tid) == LUMINKIT_OK);
 
@@ -696,67 +812,154 @@ static void test_four_domains_and_edge_cases(void)
     assert(luminkit_core_deactivate(&ctx) == LUMINKIT_OK);
 }
 
+static int32_t fake_native_notify_dispatch(const struct canopus_context_v1 *ctx,
+                                           int32_t notify_id,
+                                           const struct luminkit_notification_req_v1 *req)
+{
+    (void)ctx; (void)notify_id; (void)req;
+    return LUMINKIT_OK;
+}
+
+static int32_t fake_native_notify_revoke(const struct canopus_context_v1 *ctx,
+                                         int32_t notify_id)
+{
+    (void)ctx; (void)notify_id;
+    F.native_notify_revokes++;
+    return LUMINKIT_OK;
+}
+
+static void test_runtime_probing_and_native_notify_cleanup(void)
+{
+    struct canopus_context_v1 ctx = make_ctx("host-test", 0);
+    struct luminkit_capabilities_v1 caps;
+    struct luminkit_notification_req_v1 nreq;
+    struct luminkit_client client;
+
+    /* 1. Headless ctx->notify == NULL must honestly downgrade notify_backend to UNSUPPORTED */
+    fake_reset();
+    luminkit_core_reset_for_test();
+    luminkit_host_set_target_adapter(0);
+    s_services.group_version[CANOPUS_SVC_NOTIFY] = 0;
+    ctx.notify = 0;
+    assert(luminkit_core_activate(&ctx, luminkit_target_get()) == LUMINKIT_OK);
+    assert(luminkit_bus_start(&ctx) == LUMINKIT_OK);
+    luminkit_core_set_bridge_state(1u, 0u, LUMINKIT_BACKEND_UNSUPPORTED);
+    assert(luminkit_client_discover(&ctx, &client) == LUMINKIT_OK);
+    memset(&caps, 0, sizeof(caps));
+    caps.struct_size = sizeof(caps);
+    assert(luminkit_query_caps(&client, &caps) == LUMINKIT_OK);
+    assert(caps.notify_backend == LUMINKIT_BACKEND_UNSUPPORTED);
+    assert((caps.supported_mask & LUMINKIT_CAP_NOTIFICATION) == 0u);
+    luminkit_bus_stop(&ctx);
+    assert(luminkit_core_deactivate(&ctx) == LUMINKIT_OK);
+
+    /* 2. Native revocable notify backend must call notify_revoke on unregister_owner and deactivate */
+    struct luminkit_target_adapter native_adapter = *luminkit_target_get();
+    native_adapter.info.notify_backend = LUMINKIT_BACKEND_NATIVE;
+    native_adapter.ops.notify_dispatch = fake_native_notify_dispatch;
+    native_adapter.ops.notify_revoke = fake_native_notify_revoke;
+
+    ctx = make_ctx("host-test", 0);
+    fake_reset();
+    luminkit_core_reset_for_test();
+    luminkit_host_set_target_adapter(&native_adapter);
+    assert(luminkit_core_activate(&ctx, luminkit_target_get()) == LUMINKIT_OK);
+    assert(luminkit_bus_start(&ctx) == LUMINKIT_OK);
+    assert(luminkit_client_discover(&ctx, &client) == LUMINKIT_OK);
+
+    memset(&nreq, 0, sizeof(nreq));
+    nreq.struct_size = sizeof(nreq);
+    nreq.owner_id = "mod_x";
+    nreq.title = "Native";
+    nreq.body = "Revocable";
+    assert(luminkit_notify_post(&client, &nreq) > 0);
+    nreq.owner_id = "mod_y";
+    assert(luminkit_notify_post(&client, &nreq) > 0);
+    assert(luminkit_unregister_owner(&client, "mod_x") == 1);
+    assert(F.native_notify_revokes == 1);
+    luminkit_bus_stop(&ctx);
+    assert(luminkit_core_deactivate(&ctx) == LUMINKIT_OK);
+    assert(F.native_notify_revokes == 2);
+    luminkit_host_set_target_adapter(0);
+}
+
 static void test_manager_ui_kv_and_status_record(void)
 {
     struct canopus_context_v1 ctx = make_ctx("host-test", 1);
-    struct canopus_ui_context_v1 *fake_ui = (struct canopus_ui_context_v1 *)(uintptr_t)0x5678u;
+    struct canopus_ui_context_v1 ui_ctx;
+    struct ui_event_bridge bridge;
     struct canopus_ui_event_v1 evt;
     struct luminkit_config cfg;
     struct luminkit_quickapp_status qa;
     struct canopus_status_writer_v1 writer;
     uint8_t status_buf[CANOPUS_STATUS_RECORD_MAX];
+    const struct canopus_module_descriptor_v1 *desc = luminkit_host_descriptor();
 
     fake_reset();
     luminkit_core_reset_for_test();
-    assert(luminkit_core_activate(&ctx, luminkit_target_get()) == LUMINKIT_OK);
-    assert(luminkit_bus_start(&ctx) == LUMINKIT_OK);
-    assert(luminkit_quickapp_start(&ctx, luminkit_target_get()) == LUMINKIT_OK);
+    luminkit_host_set_target_adapter(0);
+    assert(desc->prepare(&ctx) == LUMINKIT_OK);
+    assert(desc->activate(&ctx) == LUMINKIT_OK);
     luminkit_quickapp_get_status(&qa);
     assert(qa.svc_present == 1u);
-    luminkit_core_set_bridge_state(1u, qa.feature_bound, qa.backend_state);
 
-    /* Register Manager UI entry and walk open -> toggle -> details -> back -> close */
-    assert(luminkit_manager_ui_register(&ctx) == LUMINKIT_OK);
+    /* Real Canopus UI runtime context backed by our verifying snapshot backend */
+    bridge.ctx = &ctx;
+    bridge.ui = &ui_ctx;
+    assert(canopus_ui_context_init(&ui_ctx, &s_real_ui_backend, 0,
+                                   bridge_ui_event, &bridge) == CANOPUS_UI_OK);
+
     assert(F.ui_entry_set == 1);
     assert(F.launcher_register_calls == 0);
 
-    assert(F.ui_entry.on_open(&ctx, fake_ui, F.ui_entry.user_data) == CANOPUS_UI_OK);
+    assert(F.ui_entry.on_open(&ctx, &ui_ctx, F.ui_entry.user_data) == CANOPUS_UI_OK);
     assert(F.ui_tree_commits == 1);
+    assert(F.last_page_key == 1u); /* ROUTE_MAIN page key */
 
-    /* Toggle Widgets OFF (event_id = 1) and Probe ON (event_id = 6) */
+    /* Toggle Widgets OFF (key=21, event_id=1) and Probe ON (key=26, event_id=6) via REAL dispatcher */
     memset(&evt, 0, sizeof(evt));
-    evt.type = CANOPUS_UI_EVENT_VALUE_CHANGED;
+    evt.struct_size = sizeof(evt);
+    evt.generation = ui_ctx.committed.generation;
+    evt.key = 21u;
     evt.event_id = 1u;
-    assert(F.ui_entry.on_event(&ctx, fake_ui, &evt, F.ui_entry.user_data) == CANOPUS_UI_OK);
-    evt.event_id = 6u;
-    assert(F.ui_entry.on_event(&ctx, fake_ui, &evt, F.ui_entry.user_data) == CANOPUS_UI_OK);
+    evt.type = CANOPUS_UI_EVENT_VALUE_CHANGED;
+    assert(canopus_ui_dispatch_event(&ui_ctx, &evt) == CANOPUS_UI_OK);
 
-    /* Navigate to Details (event_id = 7), then on_back pops to Main (returns 0),
-     * then second on_back closes page (returns 1) */
-    evt.type = CANOPUS_UI_EVENT_ACTIVATE;
+    evt.generation = ui_ctx.committed.generation;
+    evt.key = 26u;
+    evt.event_id = 6u;
+    assert(canopus_ui_dispatch_event(&ui_ctx, &evt) == CANOPUS_UI_OK);
+
+    /* Navigate to Details (key=27, event_id=7) -> root page key MUST change to 2u! */
+    evt.generation = ui_ctx.committed.generation;
+    evt.key = 27u;
     evt.event_id = 7u;
-    assert(F.ui_entry.on_event(&ctx, fake_ui, &evt, F.ui_entry.user_data) == CANOPUS_UI_OK);
-    assert(F.ui_entry.on_back(&ctx, fake_ui, F.ui_entry.user_data) == 0);
-    assert(F.ui_entry.on_back(&ctx, fake_ui, F.ui_entry.user_data) == 1);
+    evt.type = CANOPUS_UI_EVENT_ACTIVATE;
+    assert(canopus_ui_dispatch_event(&ui_ctx, &evt) == CANOPUS_UI_OK);
+    assert(F.last_page_key == 2u); /* ROUTE_DETAILS distinct page key! */
+
+    /* on_back pops to Main (returns 0, page key returns to 1u), second on_back closes (returns 1) */
+    assert(F.ui_entry.on_back(&ctx, &ui_ctx, F.ui_entry.user_data) == 0);
+    assert(F.last_page_key == 1u);
+    assert(F.ui_entry.on_back(&ctx, &ui_ctx, F.ui_entry.user_data) == 1);
     F.ui_entry.on_close(&ctx, F.ui_entry.user_data);
     assert(strstr(F.probe_buf, "ui_close") != NULL);
 
-    /* Verify LMK1 status record */
+    /* Verify LMK1 status record via real descriptor.query */
     assert(canopus_status_writer_init(&writer, status_buf, sizeof(status_buf)) == 0);
-    assert(luminkit_core_query_status_record(&writer) == 0);
+    assert(desc->query(&writer) == 0);
     assert(canopus_status_writer_publish(&writer) == 0);
     assert(writer.used == 40u);
     assert(status_buf[0] == 'L' && status_buf[1] == 'M' &&
            status_buf[2] == 'K' && status_buf[3] == '1');
 
     /* Reactivate and confirm KV config persisted (widget=0, probe=1) */
-    luminkit_manager_ui_unregister(&ctx);
-    luminkit_bus_stop(&ctx);
-    assert(luminkit_core_deactivate(&ctx) == LUMINKIT_OK);
-    assert(luminkit_core_activate(&ctx, luminkit_target_get()) == LUMINKIT_OK);
+    assert(desc->deactivate(&ctx) == LUMINKIT_OK);
+    assert(desc->activate(&ctx) == LUMINKIT_OK);
     luminkit_core_get_config(&cfg);
     assert(cfg.widget_enabled == 0u);
     assert(cfg.probe_log_enabled == 1u);
+    assert(desc->deactivate(&ctx) == LUMINKIT_OK);
 }
 
 int main(void)
@@ -764,6 +967,7 @@ int main(void)
     test_lifecycle_and_target_guard();
     test_bus_discovery_and_cmd();
     test_four_domains_and_edge_cases();
+    test_runtime_probing_and_native_notify_cleanup();
     test_manager_ui_kv_and_status_record();
     printf("PASS: all LuminKit host tests passed\n");
     return 0;

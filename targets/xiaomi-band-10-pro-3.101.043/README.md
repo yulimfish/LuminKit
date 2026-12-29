@@ -30,9 +30,10 @@ CANOPUS_ROOT=/Volumes/Yulimfish/Projects/Canopus sh scripts/build.sh xiaomi-band
 ## Mirage Emulator Verification Record (Emulator-Level Evidence Only)
 
 - **Firmware Imported**: `miwear.watch.p67tc_v3.101.043_full_a4ce8564` (external drive library `/Volumes/Yulimfish/tmp/luminkit-mirage-library`)
-- **Command**: `python3 -u scripts/test-mirage.py 043`
-- **Result**: **PASS**
-  - `slot0`: `luminkit` -> `state:13` (`BOOT_RESIDENT`), `class:1`, `flags:0`, `act_err:0`
-  - `slot1`: `luminkit_demo` -> `state:9` (`ACTIVE`), `class:0`, `flags:0`, `act_err:0`
-  - `demo_probe.txt`: `PASS 6/6 target=xiaomi-band-10-pro-3.101.043 gen=1`
-- **Boundary**: Headless Supervisor smoke verified ELF loading, CMR1 registration, reboot restore, inter-module `ctx->bus` discovery, capability introspection, fail-closed stubbing, and 4-domain dry-run lifecycles. Full Manager UI touch walk and physical device verification remain pending.
+- **Commands**:
+  - `python3 -u scripts/test-mirage.py 043`
+  - `python3 -u scripts/test-mirage.py 043 --reverse-order`
+- **Result**: **PASS** (both forward & reverse activation orders)
+  - Forward (`mode=discover`): `PASS 8/8 mode=discover target=xiaomi-band-10-pro-3.101.043 gen=1` (verifies `luminkit/discover`, `luminkit/cmd`, 4-domain contracts, and `unregister_owner`)
+  - Reverse (`mode=ready`): `WAITING_FOR_LUMINKIT` -> `PASS 8/8 mode=ready target=xiaomi-band-10-pro-3.101.043 gen=1` (verifies `luminkit/ready` delivery with accurate `BUS_DISCOVERY` capability bit and non-reentrant `CANOPUS_SVC_ERR_BUSY` behavior)
+- **Boundary**: Headless Supervisor smoke verified ELF loading, CMR1 registration, reboot restore, forward & reverse inter-module `ctx->bus` discovery, `luminkit/cmd`, capability introspection, fail-closed stubbing, and 4-domain dry-run lifecycles. Interactive `p67` Manager UI touch walk and physical device verification remain pending.

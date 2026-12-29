@@ -19,6 +19,7 @@ fi
     -DLUMINKIT_HOST_TEST=1 \
     -I"$ROOT/include" \
     -I"$SDK/sdk/c" \
+    "$ROOT/src/module.c" \
     "$ROOT/src/core.c" \
     "$ROOT/src/config.c" \
     "$ROOT/src/bus_bridge.c" \
@@ -26,6 +27,7 @@ fi
     "$ROOT/src/manager_ui.c" \
     "$ROOT/src/target_adapter.c" \
     "$SDK/runtime/control/canopus_control.c" \
+    "$SDK/runtime/ui/canopus_ui.c" \
     "$ROOT/tests/host/test_luminkit.c" \
     -o "$OUT_DIR/test_luminkit"
 

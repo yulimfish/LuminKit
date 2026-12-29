@@ -68,7 +68,7 @@ static void write_probe(const struct canopus_context_v1 *ctx, const char *line)
     (void)ctx->fs->close(ctx, fd);
 }
 
-static void run_smoke_suite(const struct canopus_context_v1 *ctx)
+static void run_smoke_suite(const struct canopus_context_v1 *ctx, int allow_bus_publish)
 {
     struct luminkit_capabilities_v1 caps;
     struct luminkit_widget_desc_v1 wdesc;
@@ -78,6 +78,9 @@ static void run_smoke_suite(const struct canopus_context_v1 *ctx)
     struct luminkit_island_desc_v1 idesc;
     struct luminkit_island_update_v1 iupd;
     struct luminkit_tile_desc_v1 tdesc;
+    struct luminkit_tile_update_v1 tupd;
+    struct luminkit_cmd_reply_v1 cmd_reply;
+    struct luminkit_cmd_msg_v1 cmd_msg;
     int32_t rc;
     int32_t wid = 0;
     int32_t nid = 0;
@@ -95,16 +98,17 @@ static void run_smoke_suite(const struct canopus_context_v1 *ctx)
         return;
     }
 
-    /* 1. Capability query */
+    /* 1. Capability query (must report BUS_DISCOVERY even inside luminkit/ready!) */
     total++;
     canopus_memset(&caps, 0, sizeof(caps));
     caps.struct_size = sizeof(caps);
     rc = luminkit_query_caps(&s_client, &caps);
     if (rc == LUMINKIT_OK && caps.abi_major == LUMINKIT_ABI_MAJOR &&
-        caps.target_id[0] != '\0') {
+        caps.target_id[0] != '\0' &&
+        (caps.supported_mask & LUMINKIT_CAP_BUS_DISCOVERY) != 0u) {
         pass++;
     } else {
-        s_last_rc = rc;
+        s_last_rc = rc != LUMINKIT_OK ? rc : LUMINKIT_ERR_STATE;
     }
 
     /* 2. Fail-closed stub check on unimplemented widget backend */
@@ -201,6 +205,64 @@ static void run_smoke_suite(const struct canopus_context_v1 *ctx)
         pass++;
     }
 
+    /* 7. Bus command envelope (forward activation) or non-reentrancy check (in ready cb) */
+    total++;
+    canopus_memset(&cmd_reply, 0, sizeof(cmd_reply));
+    cmd_reply.struct_size = sizeof(cmd_reply);
+    canopus_memset(&cmd_msg, 0, sizeof(cmd_msg));
+    cmd_msg.magic = LUMINKIT_MAGIC_CMD;
+    cmd_msg.struct_size = sizeof(cmd_msg);
+    cmd_msg.abi_major = LUMINKIT_ABI_MAJOR;
+    cmd_msg.abi_minor = LUMINKIT_ABI_MINOR;
+    if (allow_bus_publish) {
+        int32_t cmd_tid;
+        cmd_msg.op = LUMINKIT_CMD_TILE_REG;
+        cmd_msg.in_data = &tdesc;
+        cmd_msg.reply = &cmd_reply;
+        rc = ctx->bus->publish(ctx, LUMINKIT_BUS_TOPIC_CMD, &cmd_msg, sizeof(cmd_msg));
+        cmd_tid = cmd_reply.result;
+        if (rc >= 0 && cmd_tid > 0) {
+            canopus_memset(&tupd, 0, sizeof(tupd));
+            tupd.struct_size = sizeof(tupd);
+            tupd.label = "Cmd Tile";
+            tupd.has_state = 1u;
+            tupd.state = LUMINKIT_TILE_STATE_BUSY;
+            cmd_msg.op = LUMINKIT_CMD_TILE_UPDATE;
+            cmd_msg.handle_id = cmd_tid;
+            cmd_msg.in_data = &tupd;
+            rc = ctx->bus->publish(ctx, LUMINKIT_BUS_TOPIC_CMD, &cmd_msg, sizeof(cmd_msg));
+            if (rc >= 0 && cmd_reply.result == LUMINKIT_OK) {
+                cmd_msg.op = LUMINKIT_CMD_TILE_UNREG;
+                cmd_msg.in_data = 0;
+                rc = ctx->bus->publish(ctx, LUMINKIT_BUS_TOPIC_CMD, &cmd_msg, sizeof(cmd_msg));
+                if (rc >= 0 && cmd_reply.result == LUMINKIT_OK) {
+                    pass++;
+                }
+            }
+        }
+    } else {
+        /* Inside luminkit/ready callback: Canopus bus forbids recursive publish (BUSY),
+         * proving direct vtable delivery works where bus publish cannot. */
+        cmd_msg.op = LUMINKIT_CMD_QUERY_CAPS;
+        cmd_msg.out_data = &caps;
+        cmd_msg.reply = &cmd_reply;
+        rc = ctx->bus->publish(ctx, LUMINKIT_BUS_TOPIC_CMD, &cmd_msg, sizeof(cmd_msg));
+        if (rc == CANOPUS_SVC_ERR_BUSY) {
+            pass++;
+        }
+    }
+
+    /* 8. Owner bulk cleanup across multiple domains */
+    total++;
+    wid = luminkit_widget_register(&s_client, &wdesc);
+    iid = luminkit_island_publish(&s_client, &idesc);
+    if (wid > 0 && iid > 0 &&
+        luminkit_unregister_owner(&s_client, DEMO_MODULE_ID) == 2 &&
+        luminkit_widget_unregister(&s_client, wid) == LUMINKIT_ERR_NOTFOUND &&
+        luminkit_island_dismiss(&s_client, iid) == LUMINKIT_ERR_NOTFOUND) {
+        pass++;
+    }
+
     s_passed_checks = pass;
     s_total_checks = total;
     if (pass == total) s_last_rc = LUMINKIT_OK;
@@ -210,6 +272,8 @@ static void run_smoke_suite(const struct canopus_context_v1 *ctx)
     append_u32(report, &pos, sizeof(report), pass);
     append_str(report, &pos, sizeof(report), "/");
     append_u32(report, &pos, sizeof(report), total);
+    append_str(report, &pos, sizeof(report), " mode=");
+    append_str(report, &pos, sizeof(report), allow_bus_publish ? "discover" : "ready");
     append_str(report, &pos, sizeof(report), " target=");
     append_str(report, &pos, sizeof(report), caps.target_id);
     append_str(report, &pos, sizeof(report), " gen=");
@@ -227,7 +291,7 @@ static void on_luminkit_ready(const struct canopus_context_v1 *ctx,
     (void)topic;
     (void)user_data;
     if (luminkit_client_bind_ready_event(payload, len, &s_client) == LUMINKIT_OK) {
-        run_smoke_suite(ctx);
+        run_smoke_suite(ctx, 0);
     }
 }
 
@@ -267,7 +331,7 @@ static int32_t demo_activate(const struct canopus_context_v1 *ctx)
     }
 
     if (luminkit_client_discover(ctx, &s_client) == LUMINKIT_OK) {
-        run_smoke_suite(ctx);
+        run_smoke_suite(ctx, 1);
     } else {
         write_probe(ctx, "WAITING_FOR_LUMINKIT\n");
     }

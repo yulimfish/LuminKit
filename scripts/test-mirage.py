@@ -130,15 +130,27 @@ end
 
 log("luminkit e2e start")
 status("installed")
-activate_by_name("luminkit")
-status("after-luminkit")
-activate_by_name("luminkit_demo")
-status("after-demo")
+__ACTIVATE_SEQUENCE__
 
 local f = io.open(LOG, "wb")
 if f then f:write(table.concat(lines, "\n") .. "\n"); f:close() end
 pcall(function() label:set_text("LuminKit done") end)
 """
+
+
+def find_bt_port(miragectl, library, device):
+    dev_info = run_ctl(miragectl, library, "info", device)
+    addr = [l.split()[-1] for l in dev_info.splitlines() if l.startswith("bt addr")][0]
+    key = [l.split()[-1] for l in dev_info.splitlines() if l.startswith("bound")][0]
+    did = [l.split()[-1] for l in dev_info.splitlines() if l.startswith("id:")][0].split("-")[0].lower()
+    for _ in range(30):
+        rows = [l for l in run_ctl(miragectl, library, "list").splitlines()
+                if (l.lower().startswith(did) or device in l) and "BT :" in l]
+        if rows:
+            port = rows[0].split("BT :")[1].rstrip(")")
+            return addr, key, port
+        time.sleep(2)
+    raise RuntimeError(f"device {device} never showed a BT port in miragectl list")
 
 
 def find_exe(env_name, candidates):
@@ -327,8 +339,12 @@ def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
 
         boot_and_load()
         record["status_initial"] = drv("status")
-        record["install_luminkit"] = drv("install", "luminkit")
-        record["install_demo"] = drv("install", "luminkit_demo")
+        if args.reverse_order:
+            record["install_demo"] = drv("install", "luminkit_demo")
+            record["install_luminkit"] = drv("install", "luminkit")
+        else:
+            record["install_luminkit"] = drv("install", "luminkit")
+            record["install_demo"] = drv("install", "luminkit_demo")
         record["enable_0"] = drv("cmd", "enable", "0")
         record["enable_1"] = drv("cmd", "enable", "1")
         record["status_installed"] = drv("status")
@@ -340,17 +356,24 @@ def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
 
         record["restore"] = drv("cmd", "restore")
         record["status_final"] = drv("status")
-        probe = drv("cat", "/data/canopus/m.luminkit_demo/demo_probe.txt")
-        record["demo_probe"] = probe
+        run_ctl(miragectl, args.library, "shutdown", device)
+        time.sleep(2)
 
-        expected = f"PASS 6/6 target={target_id}"
+        probe = run_ctl(miragectl, args.library, "fs", "get", device, "nand_data",
+                        "/canopus/m.luminkit_demo/demo_probe.txt").replace("\r", "")
+        record["demo_probe"] = probe.strip()
+
+        expected_mode = "ready" if args.reverse_order else "discover"
+        expected = f"PASS 8/8 mode={expected_mode} target={target_id}"
         if expected not in probe:
             raise RuntimeError(f"Expected '{expected}' in demo_probe.txt, got: {probe!r}")
+        if args.reverse_order and "WAITING_FOR_LUMINKIT" not in probe:
+            raise RuntimeError(f"Expected WAITING_FOR_LUMINKIT before ready event in reverse order: {probe!r}")
         if "slot0=" not in record["status_final"] or "slot1=" not in record["status_final"]:
             raise RuntimeError(f"Missing active module slots in final status: {record['status_final']}")
 
         record["status"] = "passed"
-        print(f"PASS p67 043: {probe.strip()}")
+        print(f"PASS p67 043 ({expected_mode}): {probe.strip()}")
     except Exception as exc:
         record["status"] = "failed"
         record["error"] = str(exc)
@@ -390,7 +413,24 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
 
     e2e_src = work / "face-e2e"
     e2e_src.mkdir(parents=True, exist_ok=True)
-    (e2e_src / "main.lua").write_text(E2E_LUMINKIT_LUA.lstrip(), encoding="utf-8")
+    if args.reverse_order:
+        seq = (
+            'activate_by_name("luminkit_demo")\n'
+            'status("after-demo")\n'
+            'activate_by_name("luminkit")\n'
+            'status("after-luminkit")'
+        )
+    else:
+        seq = (
+            'activate_by_name("luminkit")\n'
+            'status("after-luminkit")\n'
+            'activate_by_name("luminkit_demo")\n'
+            'status("after-demo")'
+        )
+    (e2e_src / "main.lua").write_text(
+        E2E_LUMINKIT_LUA.lstrip().replace("__ACTIVATE_SEQUENCE__", seq),
+        encoding="utf-8",
+    )
     e2e_bin = work / "e2e.bin"
     package_face(packager, e2e_src, "000000000032", e2e_bin)
 
@@ -408,10 +448,7 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
     try:
         run_ctl(miragectl, args.library, "boot", device, "--no-shell")
         time.sleep(55)
-        dev_info = run_ctl(miragectl, args.library, "info", device)
-        addr = [l.split()[-1] for l in dev_info.splitlines() if l.startswith("bt addr")][0]
-        key = [l.split()[-1] for l in dev_info.splitlines() if l.startswith("bound")][0]
-        port = [l for l in run_ctl(miragectl, args.library, "list").splitlines() if device in l][0].split("BT :")[1].rstrip(")")
+        addr, key, port = find_bt_port(miragectl, args.library, device)
         ab_state = work / "abstate"
 
         run_bridge(bridge_bin, miragectl, args.library, device, port, key, addr, ab_state, work,
@@ -432,6 +469,66 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
                    'setWatchface={"id":"000000000032"}',
                    "canopusModules")
         time.sleep(35)
+
+        if args.ui_walk:
+            shots = work / "shots"
+            shots.mkdir(parents=True, exist_ok=True)
+            sys.path.insert(0, str(canopus_root / "scripts/emu"))
+            from ui_pages import png_rows
+
+            def take(name):
+                p = shots / f"{name}.png"
+                run_ctl(miragectl, args.library, "screenshot", device, p)
+                return p
+
+            def tap(x, y, settle=1.0):
+                run_ctl(miragectl, args.library, "tap", device, x, y)
+                time.sleep(settle)
+
+            def swipe(x1, y1, x2, y2, settle=1.0):
+                run_ctl(miragectl, args.library, "swipe", device, x1, y1, x2, y2, 300)
+                time.sleep(settle)
+
+            # Wake and open launcher -> scroll to bottom -> tap Canopus Manager
+            tap(106, 20, 1.0)
+            take("01-watchface")
+            swipe(106, 500, 106, 100, 2.5)
+            for _ in range(25):
+                swipe(106, 450, 106, 80, 0.4)
+            end_shot = take("02-launcher-end")
+            rows, bpp = png_rows(end_shot)
+            white = rows[35][106 * bpp:106 * bpp + 3]
+            record["ui_manager_icon_rgb"] = list(white)
+            if min(white) < 200:
+                raise RuntimeError(f"Manager icon not visible at launcher bottom (rgb={list(white)}, {end_shot})")
+            tap(106, 75, 4.0)
+            take("03-manager-home")
+            # Open Modules list -> select first module (luminkit)
+            tap(106, 120, 3.5)
+            take("04-modules-list")
+            tap(106, 120, 3.5)
+            take("05-luminkit-detail")
+            # Tap Open Interface / LuminKit Settings (3rd row in active module detail)
+            tap(106, 325, 3.5)
+            page_shot = take("06-luminkit-settings-top")
+            if page_shot.stat().st_size < 8000:
+                raise RuntimeError(f"LuminKit Settings page looks blank/off ({page_shot.stat().st_size} B)")
+            # Scroll down to Capability Gates & Details
+            swipe(106, 440, 106, 100, 1.5)
+            take("07-luminkit-settings-mid")
+            swipe(106, 440, 106, 100, 1.5)
+            take("08-luminkit-settings-bottom")
+            # Toggle Probe Log switch ON (writes KV persistence), then open Details route
+            tap(170, 325, 1.5)
+            take("09-luminkit-probe-toggled")
+            tap(106, 440, 2.0)
+            take("10-luminkit-details-top")
+            # Pop Details back to Main via title back, then close
+            tap(106, 50, 2.0)
+            take("11-luminkit-back-main")
+            record["ui_walk"] = "captured"
+            record["ui_shots_dir"] = str(shots)
+
         run_ctl(miragectl, args.library, "shutdown", device)
         time.sleep(2)
 
@@ -443,16 +540,19 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
         record["e2e_log"] = e2e_log.strip()
         record["demo_probe"] = probe.strip()
 
-        expected = f"PASS 6/6 target={target_id}"
+        expected_mode = "ready" if args.reverse_order else "discover"
+        expected = f"PASS 8/8 mode={expected_mode} target={target_id}"
         if "result=0" not in bootstrap:
             raise RuntimeError(f"Band 11 bootstrap failed: {bootstrap}")
         if "activate luminkit result=5" not in e2e_log or "activate luminkit_demo result=5" not in e2e_log:
             raise RuntimeError(f"Module activation failed:\n{e2e_log}")
         if expected not in probe:
             raise RuntimeError(f"Expected '{expected}' in demo_probe.txt, got: {probe!r}")
+        if args.reverse_order and "WAITING_FOR_LUMINKIT" not in probe:
+            raise RuntimeError(f"Expected WAITING_FOR_LUMINKIT before ready event: {probe!r}")
 
         record["status"] = "passed"
-        print(f"PASS q66 {args.target}: {probe.strip()}")
+        print(f"PASS q66 {args.target} ({expected_mode}): {probe.strip()}")
     except Exception as exc:
         record["status"] = "failed"
         record["error"] = str(exc)
@@ -474,6 +574,10 @@ def main():
     parser.add_argument("--work", type=Path)
     parser.add_argument("--package", type=Path, default=ROOT / "dist/luminkit-0.1.0.canopus")
     parser.add_argument("--demo-package", type=Path, default=ROOT / "demo/luminkit_demo/dist/luminkit_demo-0.1.0.canopus")
+    parser.add_argument("--reverse-order", action="store_true",
+                        help="Activate luminkit_demo BEFORE luminkit to test async luminkit/ready delivery")
+    parser.add_argument("--ui-walk", action="store_true",
+                        help="On q66, walk Canopus Manager -> luminkit -> LuminKit Settings and capture screenshots")
     parser.add_argument("--keep-device", action="store_true")
     args = parser.parse_args()
 

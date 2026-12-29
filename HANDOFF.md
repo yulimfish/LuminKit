@@ -6,9 +6,18 @@
 
 ## Latest Handoff Entry
 
-- **Date**: 2026-12-29
-- **Milestone**: Initial repo bootstrap (`Yulimfish/LuminKit`, AGPL-3.0), core ABI 2 architecture, documentation, companion demo module, and latest Canopus `p67` + `q66` target adaptation verified on real Mirage emulators.
+- **Date**: 2026-12-29 (Verification & Hardening Pass — ABI 1.1)
+- **Milestone**: Audited & hardened core runtime, bus lifecycle ordering, Manager UI route/i18n fidelity, host test realism (real `module.c` + real `Canopus/runtime/ui/canopus_ui.c`), and expanded real Mirage E2E across all 3 targets (`p67` `3.101.043`, `q66` `4.100.211`, `q66ys` `4.100.230`) including reverse activation order (`luminkit/ready`), `luminkit/cmd`, and interactive Canopus Manager UI walk on `q66ys` `4.100.230`.
 - **Physical Device Status**: **NOT_PROBED** across all targets (all verification below is host + Mirage emulator evidence only).
+
+### Hardening & Fixes Applied in ABI 1.1 Pass
+1. **Baseline notification FIFO eviction (`src/core.c`)**: Fixed permanent `LUMINKIT_ERR_NOMEM` lockup after 16 baseline `ctx->notify` posts (non-revocable popups now FIFO-evict oldest baseline tracking slot when full; dry-run & future native revocable slots remain strictly bounded and call `notify_revoke` on `unregister_owner` / `deactivate`).
+2. **Activation ordering (`src/module.c`, `src/bus_bridge.c`)**: Split `luminkit_bus_start()` (subscribe) from `luminkit_bus_announce_ready()` (publish `luminkit/ready`), announcing readiness only AFTER `quickapp_start`, `core_set_bridge_state`, and `manager_ui_register` so synchronous `luminkit/ready` consumers see accurate `LUMINKIT_CAP_BUS_DISCOVERY` and probed backend states.
+3. **Runtime `ctx->notify` probing & validation (`src/core.c`)**: Downgrade `notify_backend` to `LUMINKIT_BACKEND_UNSUPPORTED` when `ctx->notify` is absent (headless Supervisor), reject empty string `""` overwrites on required `title`/`label` update fields, zero stale payload bytes on widget updates, and reject double `luminkit_core_activate()`.
+4. **Full 15-op `luminkit/cmd` symmetry (`include/luminkit_abi.h`, `src/bus_bridge.c`)**: Bumped `LUMINKIT_ABI_MINOR` to `1` (`1.1`) and added `WIDGET_UPDATE`, `NOTIFY_CANCEL`, `NOTIFY_QUERY_QUOTA`, `ISLAND_UPDATE`, and `TILE_UPDATE`.
+5. **Canopus `ctx->bus->publish` return value (`demo/luminkit_demo/src/luminkit_demo.c`, `tests/host/test_luminkit.c`)**: Real Canopus `svc_bus_dispatch` returns subscriber count `dispatched >= 0` (not `0`); fixed `luminkit_demo` and `fake_bus_publish` to match real Supervisor semantics.
+6. **Manager UI route identity & Band 11 `212x520` i18n polish (`src/manager_ui.c`, `i18n/*.toml`)**: Assigned distinct root `NAVIGATION_PAGE` keys (`1u` main / `2u` details) per `canopus_ui.h` so scroll resets on route change; removed hardcoded `"Pending (q66)"`; added QuickApp row to Details; dynamically formatted ABI string; shortened switch/action labels so all rows fit cleanly without ellipsis truncation on `212x520` screens (verified visually on Mirage).
+7. **Mirage harness robustness (`scripts/test-mirage.py`)**: Fixed multiline `demo_probe.txt` readback on `043` (using `fs get` after shutdown), matched BT port by short device ID on `q66`, and added `--reverse-order` and `--ui-walk` verification modes.
 
 ---
 
@@ -44,14 +53,15 @@
 
 | Check | Target / Scope | Result | Evidence |
 |---|---|---|---|
-| Host C Tests (`ASan/UBSan`, `-Werror`) | Core, Bus, KV, UI, QuickApp probe, 4 domains | **PASS** | `sh scripts/test-host.sh` |
-| ELF Cross-Compile & `canopus verify` | `p67` `3.101.043` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `41167` / `3960` resident B |
-| ELF Cross-Compile & `canopus verify` | `q66` `4.100.211` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `40931` / `3720` resident B |
-| ELF Cross-Compile & `canopus verify` | `q66ys` `4.100.230` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `40939` / `3720` resident B |
+| Host C Tests (`ASan/UBSan`, `-Werror`) | Real `module.c`, real `Canopus/runtime/ui/canopus_ui.c`, Core, Bus (15 ops), KV, QuickApp probe, FIFO notify eviction, headless probing, 4 domains | **PASS** | `sh scripts/test-host.sh` |
+| ELF Cross-Compile & `canopus verify` | `p67` `3.101.043` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `42151` / `4660` resident B |
+| ELF Cross-Compile & `canopus verify` | `q66` `4.100.211` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `41915` / `4424` resident B |
+| ELF Cross-Compile & `canopus verify` | `q66ys` `4.100.230` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `41923` / `4424` resident B |
 | Package Build & `canopus package verify` | `luminkit-0.1.0.canopus` & `luminkit_demo-0.1.0.canopus` | **PASS** | 3 targets + `i18n.bin` verified |
-| **Mirage Real Emulator E2E** | `xiaomi-band-10-pro-3.101.043` (`p67tc`) | **PASS** | `PASS 6/6 target=xiaomi-band-10-pro-3.101.043 gen=1`, `slot0=state:13`, `slot1=state:9` |
-| **Mirage Real Emulator E2E** | `xiaomi-band-11-4.100.211` (`q66nfc`) | **PASS** | `bootstrap result=0`, encrypted CPC2 L2 install, `PASS 6/6 target=xiaomi-band-11-4.100.211 gen=1` |
-| **Mirage Real Emulator E2E** | `xiaomi-band-11-4.100.230` (`q66ys`) | **PASS** | `bootstrap result=0`, encrypted CPC2 L2 install, `PASS 6/6 target=xiaomi-band-11-4.100.230 gen=1` |
+| **Mirage Real Emulator E2E (Forward)** | `xiaomi-band-10-pro-3.101.043` (`p67tc`) | **PASS** | `PASS 8/8 mode=discover target=xiaomi-band-10-pro-3.101.043 gen=1` (`/Volumes/Yulimfish/tmp/luminkit-emu/043-20261229-155123/run.json`) |
+| **Mirage Real Emulator E2E (Reverse)** | `xiaomi-band-10-pro-3.101.043` (`p67tc`) | **PASS** | `WAITING_FOR_LUMINKIT` -> `PASS 8/8 mode=ready target=xiaomi-band-10-pro-3.101.043 gen=1` (`/Volumes/Yulimfish/tmp/luminkit-emu/043-20261229-153141/run.json`) |
+| **Mirage Real Emulator E2E (Reverse)** | `xiaomi-band-11-4.100.211` (`q66nfc`) | **PASS** | `bootstrap result=0`, encrypted CPC2 L2, `WAITING_FOR_LUMINKIT` -> `PASS 8/8 mode=ready target=xiaomi-band-11-4.100.211 gen=1` (`/Volumes/Yulimfish/tmp/luminkit-emu/211-20261229-154811/run.json`) |
+| **Mirage Real Emulator E2E + Manager UI Walk** | `xiaomi-band-11-4.100.230` (`q66ys`) | **PASS** | `bootstrap result=0`, encrypted CPC2 L2, `PASS 8/8 mode=discover`, 11 visually verified Manager UI PNGs (zero label truncation, switch toggle ON, Details route scroll reset, back to Main) (`/Volumes/Yulimfish/tmp/luminkit-emu/230-20261229-154337/run.json`) |
 
 ### Local External-Drive Mirage Toolchain State (Already Provisioned)
 - Mirage firmware library: `/Volumes/Yulimfish/tmp/luminkit-mirage-library` (contains `p67tc_v3.101.043`, `q66nfc_v4.100.211`, `q66ys_v4.100.230`)
@@ -66,7 +76,7 @@
 | Domain | `p67` `3.101.043` | `q66` `4.100.211` | `q66ys` `4.100.230` |
 |---|---|---|---|
 | Inter-module Bus (`ctx->bus`) | Emulator Verified | Emulator Verified | Emulator Verified |
-| Manager Config UI (`ctx->ui`) | Host Verified (UI touch walk pending) | Host Verified (UI touch walk pending) | Host Verified (UI touch walk pending) |
+| Manager Config UI (`ctx->ui`) | Host Verified (real `canopus_ui.c`; `p67` UI walk pending) | Host Verified (real `canopus_ui.c`) | **Mirage Visually Verified** (switch toggle, Details route, back nav, i18n) |
 | Widgets (`widget`) | `STUB` (`LUMINKIT_ERR_NOT_IMPLEMENTED`) | `STUB` | `STUB` |
 | Notifications (`notification`) | `BASELINE` (`ctx->notify` post; cancel stubbed) | `BASELINE` | `BASELINE` |
 | Super Island (`super_island`) | `STUB` | `STUB` | `STUB` |
@@ -77,8 +87,8 @@
 
 ## 4. Known Gaps & Unverified Areas
 
-1. **Manager UI interactive Mirage walk not yet automated**: `scripts/test-mirage.py` verifies headless Supervisor / Lua-driver activation and multi-module bus interop; it does not yet tap through Canopus Manager -> `luminkit` -> "LuminKit Settings" on screen to visually verify the Manager configuration UI (`src/manager_ui.c`).
-2. **Real `ctx->notify` delivery not triggered by `luminkit_demo`**: `demo/luminkit_demo` uses `LUMINKIT_NOTIFY_FLAG_DRY_RUN` in its automated smoke so popup notifications don't cover touch targets during automated Mirage runs. Live `ctx->notify` delivery on Mirage should be verified with a dedicated notification test step.
+1. **Interactive Manager UI walk on `p67` (`3.101.043`)**: `q66ys` `4.100.230` Manager UI was visually walked and verified end-to-end on Mirage (`--ui-walk`); `p67` `043` Mirage runs currently use headless Supervisor (`-DCANOPUS_SUP_HEADLESS=1`).
+2. **Real `ctx->notify` delivery not triggered by `luminkit_demo`**: `demo/luminkit_demo` uses `LUMINKIT_NOTIFY_FLAG_DRY_RUN` in its automated smoke so popup notifications don't cover touch targets during automated Mirage runs. Live `ctx->notify` popup rendering on Mirage should be verified with a dedicated notification test step.
 3. **QuickApp Feature binary binding not yet implemented**: `p67` `.043` exposes `CANOPUS_SVC_QUICKAPP` (`ADR-CAN-014`), but the exact ferry `FeatureDescription` C struct layout + JS-task-to-UI-task marshaling still need to be authored and tested with `demo/quickapp-demo` on Mirage.
 4. **Native firmware injection backends not yet implemented** (explicitly deferred for Phase 2): Widgets, rich Notifications/cancel, Super Island capsules, and Control Center Quick Tiles.
 5. **Physical hardware**: `NOT_PROBED` on all targets.
@@ -87,8 +97,8 @@
 
 ## 5. Priority Next Steps for Next Collaborator
 
-1. **Automate Manager UI touch walk in Mirage (`p67` `043` & `q66` `230`)**:
-   - Open Canopus Manager -> `luminkit` -> "LuminKit Settings", toggle a capability gate, verify `ctx->kv` persistence and `luminkit_demo` seeing `LUMINKIT_ERR_DISABLED` for the disabled gate.
+1. **Interactive `p67` (`043`) Manager UI walk & live `ctx->notify` Mirage test**:
+   - Run the production Band 10 Pro installer watchface on Mirage `043` (following `Canopus/scripts/emu/ui_pages.py`) to visually verify `LuminKit Settings` on `336x480`, and add a dedicated non-dry-run `luminkit_notify_post` check.
 2. **Implement QuickApp Feature Bridge on `p67` `3.101.043` (`ADR-CAN-014`)**:
    - Reverse/reference the exact ferry `FeatureDescription` layout used by Canopus `EVID-QUICKAPP-1043-001`, implement `p67_043_quickapp_bind()` in `targets/xiaomi-band-10-pro-3.101.043/adapter.c`, marshal JS calls safely to the UI owner task, and test with a packaged `demo/quickapp-demo` `.rpk` in Mirage.
 3. **Begin firmware injection research domain by domain** (recommend order: rich Notification/cancel -> Control Center Quick Tile -> Super Island -> Widget):

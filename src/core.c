@@ -93,7 +93,10 @@ struct lk_widget_slot {
 struct lk_notify_slot {
     uint8_t used;
     uint8_t dry_run;
+    uint8_t evictable;
+    uint8_t pad;
     int32_t id;
+    uint32_t seq;
     char owner_id[LUMINKIT_OWNER_ID_MAX];
     char tag[LUMINKIT_KEY_MAX];
     char title[LUMINKIT_TITLE_MAX];
@@ -150,10 +153,13 @@ static struct {
     uint32_t active;
     uint32_t bus_ready;
     uint32_t quickapp_bound;
+    uint8_t notify_backend_runtime;
     uint8_t quickapp_backend_runtime;
+    uint8_t pad[2];
     int32_t next_handle;
     int32_t last_error;
     uint32_t notify_posted_total;
+    uint32_t notify_seq;
     struct lk_widget_slot widgets[LUMINKIT_MAX_WIDGETS];
     struct lk_notify_slot notifs[LUMINKIT_MAX_NOTIFS];
     struct lk_island_slot islands[LUMINKIT_MAX_ISLANDS];
@@ -181,6 +187,30 @@ static int valid_optional_str(const char *s, uint32_t cap)
     if (s == 0) return 1;
     if (cap <= 1u) return 0;
     return luminkit_str_len(s, cap) < cap;
+}
+
+static int valid_optional_nonempty_str(const char *s, uint32_t cap)
+{
+    uint32_t len;
+    if (s == 0) return 1;
+    if (cap <= 1u) return 0;
+    len = luminkit_str_len(s, cap);
+    return len > 0u && len < cap;
+}
+
+static uint8_t resolve_notify_backend(const struct canopus_context_v1 *ctx,
+                                      const struct luminkit_target_adapter *adapter)
+{
+    uint8_t state = adapter->info.notify_backend;
+    if (state == LUMINKIT_BACKEND_BASELINE) {
+        if (ctx == 0 ||
+            !canopus_services_has(ctx, CANOPUS_SVC_NOTIFY, 1) ||
+            ctx->notify == 0 ||
+            (ctx->notify->post == 0 && ctx->notify->post_with_icon == 0)) {
+            return LUMINKIT_BACKEND_UNSUPPORTED;
+        }
+    }
+    return state;
 }
 
 static int check_active_gen(uint32_t expected_gen)
@@ -240,7 +270,7 @@ static uint32_t compute_supported_mask(void)
     if (s_core.adapter->info.widget_backend >= LUMINKIT_BACKEND_BASELINE) {
         mask |= LUMINKIT_CAP_WIDGET;
     }
-    if (s_core.adapter->info.notify_backend >= LUMINKIT_BACKEND_BASELINE) {
+    if (s_core.notify_backend_runtime >= LUMINKIT_BACKEND_BASELINE) {
         mask |= LUMINKIT_CAP_NOTIFICATION;
     }
     if (s_core.adapter->info.island_backend >= LUMINKIT_BACKEND_BASELINE) {
@@ -311,7 +341,7 @@ static int32_t svc_query_caps(uint32_t expected_gen,
     out_caps->supported_mask = compute_supported_mask();
     out_caps->enabled_mask = luminkit_config_enabled_mask(&s_core.cfg);
     out_caps->widget_backend = s_core.adapter->info.widget_backend;
-    out_caps->notify_backend = s_core.adapter->info.notify_backend;
+    out_caps->notify_backend = s_core.notify_backend_runtime;
     out_caps->island_backend = s_core.adapter->info.island_backend;
     out_caps->tile_backend = s_core.adapter->info.tile_backend;
     out_caps->quickapp_backend = s_core.quickapp_backend_runtime;
@@ -417,7 +447,7 @@ static int32_t svc_widget_update(uint32_t expected_gen,
     if (widget_id <= 0 || upd == 0 || upd->struct_size < sizeof(*upd)) {
         return LUMINKIT_ERR_ARGUMENT;
     }
-    if (!valid_optional_str(upd->title, LUMINKIT_TITLE_MAX) ||
+    if (!valid_optional_nonempty_str(upd->title, LUMINKIT_TITLE_MAX) ||
         !valid_optional_str(upd->subtitle, LUMINKIT_SUBTITLE_MAX) ||
         !valid_optional_str(upd->icon_path, LUMINKIT_PATH_MAX) ||
         upd->payload_len > LUMINKIT_PAYLOAD_MAX ||
@@ -452,6 +482,7 @@ static int32_t svc_widget_update(uint32_t expected_gen,
         (void)luminkit_str_copy(slot->icon_path, sizeof(slot->icon_path), upd->icon_path);
     }
     if (upd->payload != 0) {
+        canopus_memset(slot->payload, 0, sizeof(slot->payload));
         slot->payload_len = upd->payload_len;
         if (upd->payload_len > 0u) {
             canopus_memcpy(slot->payload, upd->payload, upd->payload_len);
@@ -486,6 +517,7 @@ static int32_t svc_notify_post(uint32_t expected_gen,
 {
     uint32_t i;
     int32_t slot_idx = -1;
+    int replaced_existing = 0;
     int32_t id;
     int32_t rc = check_active_gen(expected_gen);
     struct lk_notify_slot *slot;
@@ -512,6 +544,7 @@ static int32_t svc_notify_post(uint32_t expected_gen,
                 luminkit_str_eq(s_core.notifs[i].owner_id, req->owner_id) &&
                 luminkit_str_eq(s_core.notifs[i].tag, req->tag)) {
                 slot_idx = (int32_t)i;
+                replaced_existing = 1;
                 break;
             }
         }
@@ -524,9 +557,25 @@ static int32_t svc_notify_post(uint32_t expected_gen,
             }
         }
     }
+    /* Baseline ctx->notify popups are fire-and-forget (cannot be revoked).
+     * When all tracking slots are occupied, FIFO-evict the oldest evictable
+     * baseline slot so long-lived consumers never permanently hit NOMEM.
+     * Dry-run and native revocable slots remain strictly bounded. */
+    if (slot_idx < 0) {
+        uint32_t oldest_seq = 0u;
+        for (i = 0u; i < LUMINKIT_MAX_NOTIFS; i++) {
+            if (s_core.notifs[i].used && s_core.notifs[i].evictable) {
+                if (slot_idx < 0 ||
+                    (int32_t)(s_core.notifs[i].seq - oldest_seq) < 0) {
+                    slot_idx = (int32_t)i;
+                    oldest_seq = s_core.notifs[i].seq;
+                }
+            }
+        }
+    }
     if (slot_idx < 0) return LUMINKIT_ERR_NOMEM;
 
-    id = s_core.notifs[slot_idx].used ? s_core.notifs[slot_idx].id : alloc_handle();
+    id = replaced_existing ? s_core.notifs[slot_idx].id : alloc_handle();
     if ((req->flags & LUMINKIT_NOTIFY_FLAG_DRY_RUN) == 0u) {
         if (s_core.adapter->ops.notify_dispatch == 0) {
             return LUMINKIT_ERR_NOT_IMPLEMENTED;
@@ -542,7 +591,10 @@ static int32_t svc_notify_post(uint32_t expected_gen,
     canopus_memset(slot, 0, sizeof(*slot));
     slot->used = 1u;
     slot->dry_run = (req->flags & LUMINKIT_NOTIFY_FLAG_DRY_RUN) ? 1u : 0u;
+    slot->evictable = (!slot->dry_run &&
+                       s_core.notify_backend_runtime == LUMINKIT_BACKEND_BASELINE) ? 1u : 0u;
     slot->id = id;
+    slot->seq = ++s_core.notify_seq;
     (void)luminkit_str_copy(slot->owner_id, sizeof(slot->owner_id), req->owner_id);
     (void)luminkit_str_copy(slot->tag, sizeof(slot->tag), req->tag);
     (void)luminkit_str_copy(slot->title, sizeof(slot->title), req->title);
@@ -590,7 +642,7 @@ static int32_t svc_notify_query_quota(uint32_t expected_gen,
     out_quota->posted_total = s_core.notify_posted_total;
     out_quota->active_tracked = count_notifs();
     out_quota->max_tracked = LUMINKIT_MAX_NOTIFS;
-    out_quota->backend_state = s_core.adapter->info.notify_backend;
+    out_quota->backend_state = s_core.notify_backend_runtime;
     return LUMINKIT_OK;
 }
 
@@ -681,7 +733,7 @@ static int32_t svc_island_update(uint32_t expected_gen,
     if (island_id <= 0 || upd == 0 || upd->struct_size < sizeof(*upd)) {
         return LUMINKIT_ERR_ARGUMENT;
     }
-    if (!valid_optional_str(upd->title, LUMINKIT_TITLE_MAX) ||
+    if (!valid_optional_nonempty_str(upd->title, LUMINKIT_TITLE_MAX) ||
         !valid_optional_str(upd->subtitle, LUMINKIT_SUBTITLE_MAX) ||
         !valid_optional_str(upd->short_text, LUMINKIT_KEY_MAX) ||
         !valid_optional_str(upd->icon_path, LUMINKIT_PATH_MAX)) {
@@ -823,7 +875,7 @@ static int32_t svc_tile_update(uint32_t expected_gen,
     if (tile_id <= 0 || upd == 0 || upd->struct_size < sizeof(*upd)) {
         return LUMINKIT_ERR_ARGUMENT;
     }
-    if (!valid_optional_str(upd->label, LUMINKIT_TITLE_MAX) ||
+    if (!valid_optional_nonempty_str(upd->label, LUMINKIT_TITLE_MAX) ||
         !valid_optional_str(upd->subtitle, LUMINKIT_SUBTITLE_MAX) ||
         !valid_optional_str(upd->icon_active_path, LUMINKIT_PATH_MAX) ||
         !valid_optional_str(upd->icon_inactive_path, LUMINKIT_PATH_MAX)) {
@@ -950,6 +1002,10 @@ static int32_t svc_unregister_owner(uint32_t expected_gen, const char *owner_id)
     }
     for (i = 0u; i < LUMINKIT_MAX_NOTIFS; i++) {
         if (s_core.notifs[i].used && luminkit_str_eq(s_core.notifs[i].owner_id, owner_id)) {
+            if (!s_core.notifs[i].dry_run && !s_core.notifs[i].evictable &&
+                s_core.adapter->ops.notify_revoke != 0) {
+                (void)s_core.adapter->ops.notify_revoke(s_core.ctx, s_core.notifs[i].id);
+            }
             canopus_memset(&s_core.notifs[i], 0, sizeof(s_core.notifs[i]));
             removed++;
         }
@@ -1008,6 +1064,7 @@ int32_t luminkit_core_prepare(const struct canopus_context_v1 *ctx,
     }
     s_core.ctx = ctx;
     s_core.adapter = adapter;
+    s_core.notify_backend_runtime = resolve_notify_backend(ctx, adapter);
     s_core.quickapp_backend_runtime = adapter->info.quickapp_backend;
     (void)luminkit_config_load(ctx, &s_core.cfg);
     return LUMINKIT_OK;
@@ -1018,6 +1075,7 @@ int32_t luminkit_core_activate(const struct canopus_context_v1 *ctx,
 {
     int32_t rc;
     if (ctx == 0 || adapter == 0) return LUMINKIT_ERR_ARGUMENT;
+    if (s_core.active != 0u) return LUMINKIT_ERR_STATE;
     if (ctx->target_id != 0 &&
         !luminkit_str_eq(ctx->target_id, adapter->info.target_id)) {
         return LUMINKIT_ERR_STATE;
@@ -1025,6 +1083,7 @@ int32_t luminkit_core_activate(const struct canopus_context_v1 *ctx,
 
     s_core.ctx = ctx;
     s_core.adapter = adapter;
+    s_core.notify_backend_runtime = resolve_notify_backend(ctx, adapter);
     s_core.quickapp_backend_runtime = adapter->info.quickapp_backend;
     (void)luminkit_config_load(ctx, &s_core.cfg);
 
@@ -1065,6 +1124,13 @@ int32_t luminkit_core_deactivate(const struct canopus_context_v1 *ctx)
             if (s_core.tiles[i].used && !s_core.tiles[i].dry_run &&
                 s_core.adapter->ops.tile_detach != 0) {
                 (void)s_core.adapter->ops.tile_detach(ctx, s_core.tiles[i].id);
+            }
+        }
+        for (i = 0u; i < LUMINKIT_MAX_NOTIFS; i++) {
+            if (s_core.notifs[i].used && !s_core.notifs[i].dry_run &&
+                !s_core.notifs[i].evictable &&
+                s_core.adapter->ops.notify_revoke != 0) {
+                (void)s_core.adapter->ops.notify_revoke(ctx, s_core.notifs[i].id);
             }
         }
         if (s_core.adapter->ops.on_deactivate != 0) {
@@ -1162,6 +1228,10 @@ void luminkit_core_get_summary(struct luminkit_status_summary *out_summary)
     out_summary->quickapp_bound = s_core.quickapp_bound;
     out_summary->enabled_mask = luminkit_config_enabled_mask(&s_core.cfg);
     out_summary->supported_mask = compute_supported_mask();
+    out_summary->notify_backend = s_core.notify_backend_runtime;
+    out_summary->quickapp_backend = s_core.quickapp_backend_runtime;
+    out_summary->reserved_pad[0] = 0u;
+    out_summary->reserved_pad[1] = 0u;
     out_summary->widget_count = count_widgets();
     out_summary->island_count = count_islands();
     out_summary->tile_count = count_tiles();

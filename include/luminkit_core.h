@@ -25,6 +25,9 @@ struct luminkit_status_summary {
     uint32_t quickapp_bound;
     uint32_t enabled_mask;
     uint32_t supported_mask;
+    uint8_t notify_backend;
+    uint8_t quickapp_backend;
+    uint8_t reserved_pad[2];
     uint16_t widget_count;
     uint16_t island_count;
     uint16_t tile_count;
