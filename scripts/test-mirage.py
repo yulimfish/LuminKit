@@ -464,48 +464,112 @@ def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
             time.sleep(0.8)
             run_ctl(miragectl, args.library, "swipe", device, 20, 240, 300, 240, 300)
             time.sleep(1.8)
-            run_ctl(miragectl, args.library, "swipe", device, 168, 420, 168, 60, 350)
-            time.sleep(1.2)
-            s_init = take("tile-01-initial")
-            init_rgb = rgb_at(s_init, 40, 360)
-            record["tile_init_rgb"] = init_rgb
-            if max(init_rgb) > 60 or min(init_rgb) < 15:
-                raise RuntimeError(f"p67 Control Center initial tile not visible at (40,360) (rgb={init_rgb}, {s_init})")
 
-            # 1. Single tap Toggle tile (84, 395) -> ON (active blue #277AF7)
-            run_ctl(miragectl, args.library, "tap", device, 84, 395)
+            def find_p67_tile_center(path, pred):
+                rows, bpp = png_rows(path)
+                best = None
+                best_hits = 0
+                for col_x in (84, 252):
+                    # Sample near left interior margin away from centered text & top-right Edit badge
+                    xs = (col_x - 54, col_x - 44)
+                    ys = [
+                        y for y in range(25, len(rows) - 35)
+                        if all(pred(rows[y][x * bpp:x * bpp + 3]) for x in xs)
+                    ]
+                    if len(ys) > best_hits:
+                        best_hits = len(ys)
+                        best = (col_x, (ys[0] + ys[-1]) // 2)
+                return best if best_hits >= 50 else None
+
+            def find_p67_edit_btn_y(path):
+                # Edit/Done pill button: centered grey (#222222..#383838) pill spanning x=78..258 (dark gap at x=25,310)
+                rows, bpp = png_rows(path)
+                ys = [
+                    y for y in range(40, len(rows) - 20)
+                    if 18 <= max(rows[y][168 * bpp:168 * bpp + 3]) <= 70
+                    and abs(rows[y][168 * bpp] - rows[y][168 * bpp + 2]) < 8
+                    and max(rows[y][25 * bpp:25 * bpp + 3]) < 12
+                    and max(rows[y][310 * bpp:310 * bpp + 3]) < 12
+                ]
+                return ys[len(ys) // 2] if len(ys) >= 20 else None
+
+            s_init = None
+            toggle_pt = None
+            action_pt = None
+            for _ in range(4):
+                run_ctl(miragectl, args.library, "swipe", device, 168, 420, 168, 60, 350)
+                time.sleep(1.2)
+                s_init = take("tile-01-initial")
+                # Initially Toggle is right slot (x=252) and Action ("LK Page") is one row below on left (x=84).
+                rows, bpp = png_rows(s_init)
+                edit_y = find_p67_edit_btn_y(s_init)
+                if edit_y is not None:
+                    max_y = edit_y - 25
+                    ys_252 = [
+                        y for y in range(40, max_y)
+                        if 26 <= rows[y][200 * bpp] <= 46
+                        and abs(rows[y][200 * bpp] - rows[y][200 * bpp + 2]) < 8
+                        and 26 <= rows[y][304 * bpp] <= 46
+                    ]
+                    if len(ys_252) >= 60:
+                        toggle_y = ys_252[-1] - 64
+                        ys_84 = [
+                            y for y in range(toggle_y + 70, max_y)
+                            if 26 <= rows[y][32 * bpp] <= 46
+                            and abs(rows[y][32 * bpp] - rows[y][32 * bpp + 2]) < 8
+                            and 26 <= rows[y][136 * bpp] <= 46
+                        ]
+                        if len(ys_84) >= 60:
+                            toggle_pt = (252, toggle_y)
+                            action_pt = (84, (ys_84[0] + ys_84[-1]) // 2)
+                            break
+
+            # Fallback fixed coords inside scrolled-to-bottom active_grid_cont above 编辑 (y~422)
+            if toggle_pt is None or action_pt is None:
+                toggle_pt = (252, 170)
+                action_pt = (84, 310)
+            record["tile_toggle_pt"] = list(toggle_pt)
+            record["tile_action_pt"] = list(action_pt)
+
+            init_rgb = rgb_at(s_init, toggle_pt[0] - 52, toggle_pt[1] - 35)
+            record["tile_init_rgb"] = init_rgb
+            if max(init_rgb) > 65 or min(init_rgb) < 15:
+                raise RuntimeError(f"p67 Control Center initial tile not visible at {toggle_pt} (rgb={init_rgb}, {s_init})")
+
+            # 1. Single tap Toggle tile -> ON (active blue #277AF7)
+            run_ctl(miragectl, args.library, "tap", device, toggle_pt[0], toggle_pt[1])
             time.sleep(1.2)
             s_on = take("tile-02-toggle-on")
-            on_rgb = rgb_at(s_on, 40, 360)
+            on_rgb = rgb_at(s_on, toggle_pt[0] - 52, toggle_pt[1] - 35)
             record["tile_on_rgb"] = on_rgb
             if on_rgb[2] < 180 or on_rgb[2] <= on_rgb[0] + 80:
                 raise RuntimeError(f"p67 toggle tile did not turn blue on click (rgb={on_rgb}, {s_on})")
 
             # 2. Single tap Toggle tile again -> OFF (dark #222222)
-            run_ctl(miragectl, args.library, "tap", device, 84, 395)
+            run_ctl(miragectl, args.library, "tap", device, toggle_pt[0], toggle_pt[1])
             time.sleep(1.2)
             s_off = take("tile-03-toggle-off")
-            off_rgb = rgb_at(s_off, 40, 360)
+            off_rgb = rgb_at(s_off, toggle_pt[0] - 52, toggle_pt[1] - 35)
             record["tile_off_rgb"] = off_rgb
             if max(off_rgb) > 80:
                 raise RuntimeError(f"p67 toggle tile did not return dark on 2nd click (rgb={off_rgb}, {s_off})")
 
-            # 3. Tap ON again, then long press (84, 395) for 1200ms -> opens Flashlight page
-            run_ctl(miragectl, args.library, "tap", device, 84, 395)
+            # 3. Tap ON again, then long press Toggle tile -> opens Flashlight page
+            run_ctl(miragectl, args.library, "tap", device, toggle_pt[0], toggle_pt[1])
             time.sleep(1.0)
-            run_ctl(miragectl, args.library, "swipe", device, 84, 395, 84, 395, 1200)
+            run_ctl(miragectl, args.library, "swipe", device, toggle_pt[0], toggle_pt[1], toggle_pt[0], toggle_pt[1], 1200)
             time.sleep(1.8)
             s_lp = take("tile-04-long-press-page")
-            lp_rgb = rgb_at(s_lp, 168, 240)
+            lp_rgb = wrgb(s_lp, 168, 240) if "wrgb" in locals() else rgb_at(s_lp, 168, 240)
             record["tile_long_press_rgb"] = lp_rgb
             if min(lp_rgb) < 200:
                 raise RuntimeError(f"p67 long press did not open Flashlight page (rgb={lp_rgb}, {s_lp})")
 
-            # 4. Swipe right back to Control Center, then single tap Action tile (252, 395) -> opens Flashlight page
+            # 4. Swipe right back to Control Center, then single tap Action tile -> opens Flashlight page
             run_ctl(miragectl, args.library, "swipe", device, 15, 240, 310, 240, 300)
             time.sleep(1.8)
             take("tile-05-back-to-cc")
-            run_ctl(miragectl, args.library, "tap", device, 252, 395)
+            run_ctl(miragectl, args.library, "tap", device, action_pt[0], action_pt[1])
             time.sleep(1.8)
             s_act = take("tile-06-action-click-page")
             act_rgb = rgb_at(s_act, 168, 240)
@@ -513,22 +577,109 @@ def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
             if min(act_rgb) < 200:
                 raise RuntimeError(f"p67 action tile click did not open Flashlight page (rgb={act_rgb}, {s_act})")
 
-            # 5. Swipe back, enter Edit Mode (hides LuminKit tiles), then exit Edit Mode (restores them)
+            # 5. Swipe back, enter Edit Mode (below tiles!), verify tiles show '-' badges,
+            #    remove Toggle tile to inactive grid ('+' badge), tap Done, verify hidden,
+            #    re-enter Edit Mode, re-add Toggle tile, tap Done, verify restored!
             run_ctl(miragectl, args.library, "swipe", device, 15, 240, 310, 240, 300)
             time.sleep(1.5)
-            run_ctl(miragectl, args.library, "tap", device, 168, 285)
+            edit_y = find_p67_edit_btn_y(take("tile-06b-before-edit")) or 415
+            run_ctl(miragectl, args.library, "tap", device, 168, edit_y)
             time.sleep(1.5)
-            take("tile-07-edit-mode")
-            run_ctl(miragectl, args.library, "tap", device, 168, 285)
+            run_ctl(miragectl, args.library, "swipe", device, 168, 420, 168, 80, 350)
+            time.sleep(1.2)
+            def check_p67_corner_badge(path, tile_pt, kind):
+                rows, bpp = png_rows(path)
+                tx, ty = tile_pt
+                x0 = max(0, tx + 35)
+                x1 = min(335, tx + 82)
+                y0 = max(0, ty - 70)
+                y1 = min(479, ty - 20)
+                hits = 0
+                for yy in range(y0, y1):
+                    for xx in range(x0, x1):
+                        r, g, b = rows[yy][xx * bpp:xx * bpp + 3]
+                        if kind == "delete" and r > 180 and g < 80 and b < 80:
+                            hits += 1
+                        elif kind == "add" and g > 150 and r < 100:
+                            hits += 1
+                return hits
+
+            s_edit = take("tile-07-edit-mode")
+            blue_edit = find_p67_tile_center(s_edit, lambda c: c[2] >= 180 and c[2] > c[0] + 60)
+            if blue_edit is None:
+                raise RuntimeError(f"p67 Toggle tile not visible in Edit Mode active grid ({s_edit})")
+            del_hits = check_p67_corner_badge(s_edit, blue_edit, "delete")
+            record["tile_edit_delete_badge_hits"] = del_hits
+            if del_hits < 20:
+                raise RuntimeError(f"p67 red '-' Edit badge missing on Toggle tile (hits={del_hits}, {s_edit})")
+
+            # Tap blue Toggle tile in Edit Mode to move it to inactive_grid_cont (shows green '+')
+            run_ctl(miragectl, args.library, "tap", device, blue_edit[0], blue_edit[1])
+            time.sleep(1.2)
+            run_ctl(miragectl, args.library, "swipe", device, 168, 420, 168, 120, 350)
+            time.sleep(1.2)
+            s_removed_edit = take("tile-07b-removed-in-edit")
+            inactive_blue = find_p67_tile_center(s_removed_edit, lambda c: c[2] >= 180 and c[2] > c[0] + 60)
+            if inactive_blue is None:
+                raise RuntimeError(f"p67 Toggle tile did not move to inactive grid in Edit Mode ({s_removed_edit})")
+            add_hits = check_p67_corner_badge(s_removed_edit, inactive_blue, "add")
+            record["tile_edit_add_badge_hits"] = add_hits
+            if add_hits < 20:
+                raise RuntimeError(f"p67 green '+' Edit badge missing on removed Toggle tile (hits={add_hits}, {s_removed_edit})")
+
+            # Scroll back up to "完成" pill button (above divider) and exit Edit Mode -> Toggle tile stays hidden!
+            done_y = None
+            for _ in range(4):
+                s_chk = take("tile-08-find-done")
+                done_y = find_p67_edit_btn_y(s_chk)
+                if done_y is not None:
+                    break
+                run_ctl(miragectl, args.library, "swipe", device, 168, 120, 168, 420, 350)
+                time.sleep(1.0)
+            run_ctl(miragectl, args.library, "tap", device, 168, done_y or 240)
             time.sleep(1.5)
-            take("tile-08-after-edit-exit")
+            run_ctl(miragectl, args.library, "swipe", device, 168, 420, 168, 60, 350)
+            time.sleep(1.2)
+            s_after_remove = take("tile-08b-after-remove-done")
+            if find_p67_tile_center(s_after_remove, lambda c: c[2] >= 180 and c[2] > c[0] + 60) is not None:
+                raise RuntimeError(f"p67 Toggle tile remained visible after removing in Edit Mode ({s_after_remove})")
+
+            # Re-enter Edit Mode -> scroll down to inactive grid -> tap Toggle tile to restore it -> scroll down to 完成
+            edit_y2 = find_p67_edit_btn_y(s_after_remove) or 415
+            run_ctl(miragectl, args.library, "tap", device, 168, edit_y2)
+            time.sleep(1.5)
+            readd_pt = None
+            for _ in range(3):
+                run_ctl(miragectl, args.library, "swipe", device, 168, 420, 168, 80, 350)
+                time.sleep(1.0)
+                s_readd = take("tile-08c-find-inactive")
+                readd_pt = find_p67_tile_center(s_readd, lambda c: c[2] >= 180 and c[2] > c[0] + 60)
+                if readd_pt is not None:
+                    break
+            if readd_pt is None:
+                raise RuntimeError("p67 removed Toggle tile not found in inactive grid upon re-entering Edit Mode")
+            run_ctl(miragectl, args.library, "tap", device, readd_pt[0], readd_pt[1])
+            time.sleep(1.2)
+            # With Toggle moved back to active_grid_cont and inactive_grid empty, 完成 sits at the bottom
+            done_y2 = None
+            for _ in range(4):
+                s_chk2 = take("tile-08d-find-done2")
+                done_y2 = find_p67_edit_btn_y(s_chk2)
+                if done_y2 is not None:
+                    break
+                run_ctl(miragectl, args.library, "swipe", device, 168, 420, 168, 80, 350)
+                time.sleep(1.0)
+            run_ctl(miragectl, args.library, "tap", device, 168, done_y2 or 415)
+            time.sleep(1.5)
             run_ctl(miragectl, args.library, "swipe", device, 168, 420, 168, 60, 350)
             time.sleep(1.2)
             s_restored = take("tile-09-after-edit-restored")
-            restored_rgb = rgb_at(s_restored, 40, 360)
-            record["tile_after_edit_rgb"] = restored_rgb
-            if restored_rgb[2] < 180 or restored_rgb[2] <= restored_rgb[0] + 80:
-                raise RuntimeError(f"p67 LuminKit tile did not restore active state after Edit Mode exit (rgb={restored_rgb}, {s_restored})")
+            restored_pt = find_p67_tile_center(s_restored, lambda c: c[2] >= 180 and c[2] > c[0] + 60)
+            record["tile_restored_pt"] = list(restored_pt) if restored_pt else None
+            if restored_pt is None:
+                raise RuntimeError(f"p67 LuminKit Toggle tile was not restored above Edit button ({s_restored})")
+            if check_p67_corner_badge(s_restored, restored_pt, "delete") >= 20:
+                raise RuntimeError(f"p67 Edit Mode did not exit after tapping Done ({s_restored})")
             record["tile_walk"] = "passed"
             record["tile_shots_dir"] = str(shots)
         elif args.widget_walk:

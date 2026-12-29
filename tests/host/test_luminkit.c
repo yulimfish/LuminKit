@@ -1685,6 +1685,8 @@ static struct {
     uint32_t last_seq;
     uint8_t last_has_v3;
     uint8_t last_progress;
+    const char *last_basic_sub_content;
+    const char *last_hint_sub_content;
     char last_ticker[64];
 } TF;
 
@@ -1716,6 +1718,8 @@ static int tf_handle(const void *nd)
     TF.last_seq = d->focus_v2.sequence;
     TF.last_has_v3 = d->has_focus_v3;
     TF.last_progress = d->focus_v2.progress;
+    TF.last_basic_sub_content = d->focus_v2.basic_sub_content.chars;
+    TF.last_hint_sub_content = d->focus_v2.hint_sub_content.chars;
     strncpy(TF.last_ticker, d->focus_v2.ticker ? d->focus_v2.ticker : "", 63);
     return 1;
 }
@@ -1730,6 +1734,8 @@ static void tf_analyze(void *msg, const void *nd)
     uint32_t *m = (uint32_t *)msg;
     TF.analyze_calls++;
     TF.last_scene = d->focus_v2.scene;
+    TF.last_basic_sub_content = d->focus_v2.basic_sub_content.chars;
+    TF.last_hint_sub_content = d->focus_v2.hint_sub_content.chars;
     /* Verify msg was zeroed by caller before analyze */
     assert(m[0] == 0u && m[21] == 0u);
     m[7] = (uint32_t)(uintptr_t)&s_fake_icon_a;
@@ -1830,6 +1836,12 @@ static void test_focus_v2_all_modes_and_helpers(void)
     assert(TF.remove_before_handle == 1);
     assert(TF.handle_calls == 1 && TF.last_scene == 2 && TF.last_has_v3 == 0u);
     assert(TF.last_progress == 75u && strcmp(TF.last_ticker, "2m") == 0);
+    assert(TF.last_basic_sub_content == 0 && TF.last_hint_sub_content == 0);
+    assert(luminkit_focus_owns_uid(luminkit_focus_compose_uid(
+               "com.example.sdk", luminkit_focus_key_to_uid_num("delivery"))) == 1);
+    assert(luminkit_focus_owns_uid(luminkit_focus_compose_uid(
+               "com.other.app", luminkit_focus_key_to_uid_num("delivery"))) == 0);
+    assert(luminkit_focus_sequence() >= 1u);
 
     memset(&upd, 0, sizeof(upd));
     upd.struct_size = sizeof(upd);
@@ -1840,6 +1852,8 @@ static void test_focus_v2_all_modes_and_helpers(void)
     assert(TF.handle_calls == 2 && TF.last_progress == 90u && strcmp(TF.last_ticker, "1m") == 0);
     assert(luminkit_focus_backend_detach(&cfg, &ctx, 10) == LUMINKIT_OK);
     assert(TF.remove_calls == 3);
+    assert(luminkit_focus_owns_uid(luminkit_focus_compose_uid(
+               "com.example.sdk", luminkit_focus_key_to_uid_num("delivery"))) == 0);
 
     /* Mode B: ANALYZE_INSERT_V9 (Band 10 3.1.33) */
     memset(&TF, 0, sizeof(TF));
@@ -1855,6 +1869,7 @@ static void test_focus_v2_all_modes_and_helpers(void)
     cfg.void_remove = 1u;
     assert(luminkit_focus_backend_attach(&cfg, &ctx, 11, &desc, &ext) == LUMINKIT_OK);
     assert(TF.remove_calls == 1 && TF.analyze_calls == 1 && TF.insert_calls == 1);
+    assert(TF.last_basic_sub_content != 0 && strcmp(TF.last_basic_sub_content, " ") == 0);
     assert(luminkit_focus_backend_detach(&cfg, &ctx, 11) == LUMINKIT_OK);
     assert(TF.remove_calls == 2);
 

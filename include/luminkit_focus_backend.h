@@ -132,6 +132,8 @@ void luminkit_focus_host_reset(void);
 /* Pure utility helpers (unit-tested on host). */
 uintptr_t luminkit_focus_parse_hex(const char *s);
 uint64_t luminkit_focus_compose_uid(const char *app_id, uint32_t uid_num);
+int luminkit_focus_owns_uid(uint64_t uid);
+uint32_t luminkit_focus_sequence(void);
 uint32_t luminkit_focus_key_to_uid_num(const char *island_key);
 void luminkit_focus_format_date(char out[16], uint32_t utc_sec, int32_t tz_offset_sec);
 uint32_t luminkit_focus_utf8_copy(char *dst, uint32_t cap, const char *src);

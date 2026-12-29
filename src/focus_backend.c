@@ -92,6 +92,25 @@ void luminkit_focus_backend_reset(void)
     s_focus_seq = 0u;
 }
 
+int luminkit_focus_owns_uid(uint64_t uid)
+{
+    uint32_t i;
+    if (uid == 0u) return 0;
+    for (i = 0u; i < LUMINKIT_MAX_ISLANDS; i++) {
+        if (s_focus_slots[i].used &&
+            luminkit_focus_compose_uid(s_focus_slots[i].owner_id,
+                                       s_focus_slots[i].uid_num) == uid) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+uint32_t luminkit_focus_sequence(void)
+{
+    return s_focus_seq;
+}
+
 uintptr_t luminkit_focus_parse_hex(const char *s)
 {
     uintptr_t v = 0u;
@@ -453,6 +472,16 @@ static void put_text_field(struct luminkit_focus_text *f, const char *s,
     f->b = b;
 }
 
+static void put_opt_text_field(struct luminkit_focus_text *f, const char *s)
+{
+    f->chars = (s != 0 && s[0] != '\0') ? s : 0;
+    f->has_color = 0u;
+    f->_pad_05 = 0u;
+    f->r = 0u;
+    f->g = 0u;
+    f->b = 0u;
+}
+
 static int32_t focus_dispatch_slot(const struct luminkit_focus_hw_cfg *cfg,
                                    const struct canopus_context_v1 *ctx,
                                    const struct focus_tracked_slot *slot,
@@ -511,31 +540,53 @@ static int32_t focus_dispatch_slot(const struct luminkit_focus_hw_cfg *cfg,
     data.focus_v2.scene = cfg->scene;
     data.focus_v2.ticker = ticker_buf;
     put_text_field(&data.focus_v2.basic_title, slot->title, 0, 0u, 0u, 0u);
-    put_text_field(&data.focus_v2.basic_sub_title, " ", 0, 0u, 0u, 0u);
     put_text_field(&data.focus_v2.basic_content,
                    (slot->subtitle[0] != '\0') ? slot->subtitle : " ",
                    0, 0u, 0u, 0u);
-    put_text_field(&data.focus_v2.basic_sub_content, " ", 0, 0u, 0u, 0u);
-    put_text_field(&data.focus_v2.basic_special_title, " ", 0, 0u, 0u, 0u);
+    if (cfg->mode == LUMINKIT_FOCUS_MODE_SINGLE_HANDLE) {
+        /* Mode A parsers/UI builders on p67/q66 check NULL pointers; leaving
+         * unused optional slots NULL avoids stray " | " separators and blank lines. */
+        put_opt_text_field(&data.focus_v2.basic_sub_title, 0);
+        put_opt_text_field(&data.focus_v2.basic_sub_content, 0);
+        put_opt_text_field(&data.focus_v2.basic_special_title, 0);
+    } else {
+        put_text_field(&data.focus_v2.basic_sub_title, " ", 0, 0u, 0u, 0u);
+        put_text_field(&data.focus_v2.basic_sub_content, " ", 0, 0u, 0u, 0u);
+        put_text_field(&data.focus_v2.basic_special_title, " ", 0, 0u, 0u, 0u);
+    }
 
     if (slot->hint_label[0] != '\0' || slot->hint_value[0] != '\0') {
         data.focus_v2.has_hint_info = 1u;
         put_text_field(&data.focus_v2.hint_title,
                        (slot->hint_value[0] != '\0') ? slot->hint_value : " ",
                        has_color, r, g, b);
-        put_text_field(&data.focus_v2.hint_content,
-                       (slot->hint_label[0] != '\0') ? slot->hint_label : " ",
-                       0, 0u, 0u, 0u);
+        if (cfg->mode == LUMINKIT_FOCUS_MODE_SINGLE_HANDLE) {
+            put_opt_text_field(&data.focus_v2.hint_content, slot->hint_label);
+        } else {
+            put_text_field(&data.focus_v2.hint_content,
+                           (slot->hint_label[0] != '\0') ? slot->hint_label : " ",
+                           0, 0u, 0u, 0u);
+        }
     } else {
         data.focus_v2.has_hint_info = 1u;
         put_text_field(&data.focus_v2.hint_title,
                        (slot->short_text[0] != '\0') ? slot->short_text : " ",
                        has_color, r, g, b);
-        put_text_field(&data.focus_v2.hint_content, " ", 0, 0u, 0u, 0u);
+        if (cfg->mode == LUMINKIT_FOCUS_MODE_SINGLE_HANDLE) {
+            put_opt_text_field(&data.focus_v2.hint_content, 0);
+        } else {
+            put_text_field(&data.focus_v2.hint_content, " ", 0, 0u, 0u, 0u);
+        }
     }
-    put_text_field(&data.focus_v2.hint_sub_title, " ", 0, 0u, 0u, 0u);
-    put_text_field(&data.focus_v2.hint_sub_content, " ", 0, 0u, 0u, 0u);
-    put_text_field(&data.focus_v2.hint_special_title, " ", 0, 0u, 0u, 0u);
+    if (cfg->mode == LUMINKIT_FOCUS_MODE_SINGLE_HANDLE) {
+        put_opt_text_field(&data.focus_v2.hint_sub_title, 0);
+        put_opt_text_field(&data.focus_v2.hint_sub_content, 0);
+        put_opt_text_field(&data.focus_v2.hint_special_title, 0);
+    } else {
+        put_text_field(&data.focus_v2.hint_sub_title, " ", 0, 0u, 0u, 0u);
+        put_text_field(&data.focus_v2.hint_sub_content, " ", 0, 0u, 0u, 0u);
+        put_text_field(&data.focus_v2.hint_special_title, " ", 0, 0u, 0u, 0u);
+    }
 
     if (slot->template_kind == LUMINKIT_ISLAND_TPL_PROGRESS ||
         slot->progress_permille > 0u) {

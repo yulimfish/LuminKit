@@ -432,6 +432,9 @@ static void q66_ui_tick(const struct canopus_context_v1 *ctx,
     if (!s_q66_cc.active) return;
 
     q66_widget_tick();
+#ifdef Q66_EXTRA_UI_TICK
+    Q66_EXTRA_UI_TICK();
+#endif
 
     tiles_cont = q66_find_tiles_cont();
     if (tiles_cont == 0) {

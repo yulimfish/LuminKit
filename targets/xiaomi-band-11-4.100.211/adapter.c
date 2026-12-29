@@ -14,8 +14,79 @@
 
 #define Q66_CTRL_CTX_ADDR UINT32_C(0x200C5C2C)
 #define Q66_HOME_TV_ADDR  UINT32_C(0x200C61A4)
+#define Q66_211_FOCUS_UID_ADDR  UINT32_C(0x200C6560)
+#define Q66_211_FOCUS_ROOT_ADDR UINT32_C(0x200C6570)
+#define Q66_EXTRA_UI_TICK() q66_211_focus_center_tick()
+static void q66_211_focus_center_tick(void);
 #include "../common/q66_quick_tile.inc"
 #include "../common/q66_widget.inc"
+
+static struct {
+    void *last_root;
+    uint64_t last_uid;
+    uint32_t last_seq;
+} s_q66_211_focus_ui;
+
+static void q66_211_center_focus_tree(void *obj, uint32_t depth, uint32_t *budget)
+{
+    void *spec;
+    uint16_t cnt;
+    void **children;
+    uint32_t i;
+
+    if (obj == 0 || depth > 5u || budget == 0 || *budget == 0u) return;
+    (*budget)--;
+
+    q66_style_set(obj, Q66_STYLE_TEXT_ALIGN, Q66_TEXT_ALIGN_CENTER);
+
+    spec = *(void *volatile *)((uintptr_t)obj + 0x08u);
+    if (spec == 0) return;
+    cnt = *(volatile uint16_t *)((uintptr_t)spec + 0x30u);
+    children = *(void **volatile *)spec;
+    if (children == 0) return;
+    if (cnt > 32u) cnt = 32u;
+    for (i = 0u; i < (uint32_t)cnt; i++) {
+        if (children[i] != 0) {
+            q66_211_center_focus_tree(children[i], depth + 1u, budget);
+        }
+    }
+}
+
+static void q66_211_focus_center_tick(void)
+{
+    void *root = *(void *volatile *)(uintptr_t)Q66_211_FOCUS_ROOT_ADDR;
+    uint64_t uid;
+    uint32_t seq;
+    uint32_t budget;
+
+    if (root == 0) {
+        s_q66_211_focus_ui.last_root = 0;
+        s_q66_211_focus_ui.last_uid = 0u;
+        s_q66_211_focus_ui.last_seq = 0u;
+        return;
+    }
+
+    {
+        uint32_t uid_lo = *(volatile uint32_t *)(uintptr_t)Q66_211_FOCUS_UID_ADDR;
+        uint32_t uid_hi = *(volatile uint32_t *)(uintptr_t)(Q66_211_FOCUS_UID_ADDR + 4u);
+        uid = ((uint64_t)uid_hi << 32) | (uint64_t)uid_lo;
+    }
+    if (!luminkit_focus_owns_uid(uid)) return;
+
+    seq = luminkit_focus_sequence();
+    if (root == s_q66_211_focus_ui.last_root &&
+        uid == s_q66_211_focus_ui.last_uid &&
+        seq == s_q66_211_focus_ui.last_seq) {
+        return;
+    }
+
+    budget = 48u;
+    q66_211_center_focus_tree(root, 0u, &budget);
+    ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(root);
+    s_q66_211_focus_ui.last_root = root;
+    s_q66_211_focus_ui.last_uid = uid;
+    s_q66_211_focus_ui.last_seq = seq;
+}
 
 static const struct luminkit_focus_hw_cfg s_q66_211_focus_cfg = {
     LUMINKIT_FOCUS_MODE_SINGLE_HANDLE,
@@ -32,6 +103,7 @@ static const struct luminkit_focus_hw_cfg s_q66_211_focus_cfg = {
 
 static int32_t q66_211_on_activate(const struct canopus_context_v1 *ctx)
 {
+    canopus_memset(&s_q66_211_focus_ui, 0, sizeof(s_q66_211_focus_ui));
     luminkit_focus_backend_reset();
     return q66_tile_on_activate(ctx);
 }
@@ -39,6 +111,7 @@ static int32_t q66_211_on_activate(const struct canopus_context_v1 *ctx)
 static int32_t q66_211_on_deactivate(const struct canopus_context_v1 *ctx)
 {
     int32_t rc = q66_tile_on_deactivate(ctx);
+    canopus_memset(&s_q66_211_focus_ui, 0, sizeof(s_q66_211_focus_ui));
     luminkit_focus_backend_reset();
     return rc;
 }

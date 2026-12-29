@@ -4,7 +4,24 @@
 
 ---
 
-## Latest Handoff Entry (All 6 Targets Mirage Visual Verification Audit)
+## Latest Handoff Entry (Focus V2 Full-Screen Centering + p67 Edit Mode Quick Tiles)
+
+- **Date**: 2026-12-30 (UX Polish Verified on Real Mirage Emulators `p67 043` & `q66 211`)
+- **Changes**:
+  1. **Focus V2 Full-Screen Notification Centering (`p67 3.101.043` & `q66 4.100.211`)**:
+     - `include/luminkit_focus_backend.h` & `src/focus_backend.c`: added `luminkit_focus_owns_uid()` / `luminkit_focus_sequence()`, and set unused optional sub-fields (`basic_sub_title`, `basic_sub_content`, `basic_special_title`, `hint_sub_*`, `hint_special_title`) to NULL for `LUMINKIT_FOCUS_MODE_SINGLE_HANDLE` so `p67` no longer renders a stray trailing `" | "`.
+     - `targets/xiaomi-band-10-pro-3.101.043/adapter.c` & `targets/xiaomi-band-11-4.100.211/adapter.c` (+ `Q66_EXTRA_UI_TICK()` hook in `targets/common/q66_quick_tile.inc`): when an active full-screen Focus V2 root (`0x20110F4C` on `p67`, `0x200C6570` on `q66`) belongs to a tracked LuminKit island UID (`luminkit_focus_owns_uid`), walk its LVGL child tree once per root/UID/sequence change and apply `LV_TEXT_ALIGN_CENTER` + `FW_UI_UPDATE_LAYOUT`.
+  2. **Native Control Center Placement & Edit Mode Integration on `p67` (`3.101.043`)**:
+     - `targets/xiaomi-band-10-pro-3.101.043/adapter.c`: mounted LuminKit Quick Tiles directly into `active_grid_cont` (`0x2010FE5C`, alongside stock tiles directly above the `编辑` button) and `inactive_grid_cont` (`0x2010FE88`, below `divider_line` `0x2010FE8C`) with stock `/resource/app/control_center/icon/{delete,add}.bin` badges and bottom labels in Edit Mode, KV persistence (`lk_p67_th_<tile_key>`), and safe `edit_btn` (`0x2010FE84`) `SHORT_CLICKED`/`RELEASED` temporary parking into a hidden `park_obj` so stock's `cmp r0, #9` layout-save invariant stays intact.
+  3. **Host Tests & Mirage Verification**:
+     - `tests/host/test_luminkit.c`: added assertions for `luminkit_focus_owns_uid`, `luminkit_focus_sequence`, and `Mode A` NULL `basic_sub_content`; `sh scripts/test-host.sh` PASS (`ASan/UBSan`).
+     - `sh scripts/package.sh --with-demo`: all 12 ELFs pass `canopus verify` (`0 undefined`); `dist/luminkit-0.1.0.canopus` (`457216 B`).
+     - Mirage `full-verify-{043,211}` PASS: visually confirmed centered full-screen Focus V2 cards (and no `" | "`) on both `p67 043` and `q66 211`.
+     - Mirage `scripts/test-mirage.py 043 --tile-walk` PASS (`/Volumes/Yulimfish/tmp/luminkit-emu/p67-tile-edit-043/run.json`): visually confirmed tiles flush beside stock gamepad above `编辑`, toggle OFF/ON, long-press/action page navigation, Edit Mode red `-` badges, moving removed tile below divider with green `+` badge, hidden state after `完成`, and full restoration above `编辑`.
+
+---
+
+## Previous Entry (All 6 Targets Mirage Visual Verification Audit)
 
 - **Date**: 2026-12-30 (All 6 Targets Real Mirage Full-Feature Audit + Visual Report)
 - **Milestone**:

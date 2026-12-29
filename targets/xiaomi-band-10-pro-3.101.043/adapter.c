@@ -77,21 +77,33 @@ static uint32_t p67_043_read_wall_sec(const struct canopus_context_v1 *ctx)
 }
 
 #define P67_043_CC_ROOT_PTR_ADDR       UINT32_C(0x2010FE50)
+#define P67_043_CC_ACTIVE_GRID_ADDR    UINT32_C(0x2010FE5C)
 #define P67_043_CC_EDIT_MODE_ADDR      UINT32_C(0x2010FE6C)
+#define P67_043_CC_EDIT_BTN_ADDR       UINT32_C(0x2010FE84)
+#define P67_043_CC_INACTIVE_GRID_ADDR  UINT32_C(0x2010FE88)
+#define P67_043_CC_DIVIDER_ADDR        UINT32_C(0x2010FE8C)
+#define P67_043_FOCUS_UID_ADDR         UINT32_C(0x20110F30)
+#define P67_043_FOCUS_ROOT_ADDR        UINT32_C(0x20110F4C)
 #define P67_043_WIDGET_ROOT_ADDR       UINT32_C(0x201100E0)
 #define P67_043_WIDGET_LIST_ADDR       UINT32_C(0x201100DC)
+
+#define P67_CC_ICON_DELETE "/resource/app/control_center/icon/delete.bin"
+#define P67_CC_ICON_ADD    "/resource/app/control_center/icon/add.bin"
 
 #define P67_LV_SIZE_CONTENT UINT32_C(0x200007D1)
 #define P67_LV_FLAG_HIDDEN     UINT32_C(1)
 #define P67_LV_FLAG_CLICKABLE  UINT32_C(2)
 #define P67_LV_FLAG_SCROLLABLE UINT32_C(16)
 
-#define P67_LV_ALIGN_TOP_LEFT  UINT32_C(1)
-#define P67_LV_ALIGN_CENTER    UINT32_C(9)
-#define P67_TEXT_ALIGN_LEFT    UINT32_C(1)
+#define P67_LV_ALIGN_TOP_LEFT       UINT32_C(1)
+#define P67_LV_ALIGN_TOP_RIGHT      UINT32_C(3)
+#define P67_LV_ALIGN_CENTER         UINT32_C(9)
+#define P67_LV_ALIGN_OUT_BOTTOM_MID UINT32_C(14)
+#define P67_TEXT_ALIGN_LEFT         UINT32_C(1)
 
 #define P67_LV_EVT_SHORT_CLICKED UINT32_C(4)
 #define P67_LV_EVT_LONG_PRESSED  FW_UI_EVENT_LONG_PRESSED
+#define P67_LV_EVT_RELEASED      FW_UI_EVENT_RELEASED
 #define P67_LV_EVT_DELETE        FW_UI_FONT_EVENT_DELETE
 
 /* LVGL 9 local style property IDs (verified in target firmware + canopus_ui_host.c). */
@@ -136,28 +148,43 @@ static uint32_t p67_043_read_wall_sec(const struct canopus_context_v1 *ctx)
 struct p67_tile_entry {
     uint8_t used;
     uint8_t has_icon;
+    uint8_t user_hidden;
+    uint8_t reserved_pad;
     int32_t tile_id;
     uint32_t tile_kind;
     uint32_t state;
+    char tile_key[LUMINKIT_KEY_MAX];
     char label[LUMINKIT_TITLE_MAX];
     char subtitle[LUMINKIT_SUBTITLE_MAX];
     char icon_active[LUMINKIT_PATH_MAX];
     char icon_inactive[LUMINKIT_PATH_MAX];
+    void *item_obj;
     void *btn_obj;
     void *img_obj;
     void *label_obj;
     void *sub_obj;
+    void *badge_obj;
+    void *edit_lbl_obj;
 };
 
 static struct {
+    const struct canopus_context_v1 *ctx;
     uint8_t active;
     uint8_t struct_dirty;
     uint8_t visual_dirty;
-    uint8_t last_hidden;
+    uint8_t parked;
+    uint8_t last_edit_mode;
+    uint8_t last_tiles_enabled;
     int32_t canopus_timer_id;
     void *fw_lv_timer;
     void *mounted_cc_root;
-    void *lk_grid;
+    void *mounted_active_grid;
+    void *mounted_inactive_grid;
+    void *mounted_edit_btn;
+    void *park_obj;
+    void *last_focus_root;
+    uint64_t last_focus_uid;
+    uint32_t last_focus_seq;
     struct p67_tile_entry tiles[LUMINKIT_MAX_TILES];
 } s_p67_cc;
 
@@ -277,17 +304,98 @@ static const char *p67_tile_icon_for_state(const struct p67_tile_entry *e)
     return 0;
 }
 
+static void p67_align_to(void *obj, void *base, uint32_t align, int32_t x, int32_t y)
+{
+    ((void (*)(void *, void *, uint32_t, int32_t, int32_t))(uintptr_t)FW_LVX_ALIGN_TO)(
+        obj, base, align, x, y);
+}
+
+static uint32_t p67_obj_get_child_cnt(void *obj)
+{
+    typedef uint32_t (*get_cnt_fn)(void *);
+    uintptr_t addr = luminkit_focus_parse_hex("c5881d9");
+    if (obj == 0 || addr == 0u) return 0u;
+    return ((get_cnt_fn)addr)(obj);
+}
+
+static void *p67_obj_get_child(void *obj, int32_t idx)
+{
+    typedef void *(*get_child_fn)(void *, int32_t);
+    uintptr_t addr = luminkit_focus_parse_hex("c5886e1");
+    if (obj == 0 || addr == 0u) return 0;
+    return ((get_child_fn)addr)(obj, idx);
+}
+
+static void p67_obj_set_parent(void *obj, void *parent)
+{
+    typedef void (*set_parent_fn)(void *, void *);
+    uintptr_t addr = luminkit_focus_parse_hex("c588d01");
+    if (obj == 0 || parent == 0 || addr == 0u) return;
+    ((set_parent_fn)addr)(obj, parent);
+}
+
+static void p67_tile_kv_key(char *out, uint32_t cap, const char *tile_key)
+{
+    const char *prefix = "lk_p67_th_";
+    uint32_t p = 0u;
+    uint32_t i = 0u;
+    if (out == 0 || cap == 0u) return;
+    while (prefix[i] != '\0' && p + 1u < cap) out[p++] = prefix[i++];
+    if (tile_key != 0) {
+        i = 0u;
+        while (tile_key[i] != '\0' && p + 1u < cap) out[p++] = tile_key[i++];
+    }
+    out[p] = '\0';
+}
+
+static uint8_t p67_load_tile_hidden(const struct canopus_context_v1 *ctx,
+                                    const char *tile_key)
+{
+    char kv_key[LUMINKIT_KEY_MAX + 12u];
+
+    if (ctx == 0 || tile_key == 0 || tile_key[0] == '\0' ||
+        !canopus_services_has(ctx, CANOPUS_SVC_KV, 1) ||
+        ctx->kv == 0 || ctx->kv->get_bool == 0) {
+        return 0u;
+    }
+    p67_tile_kv_key(kv_key, sizeof(kv_key), tile_key);
+    return ctx->kv->get_bool(ctx, kv_key, 0) ? 1u : 0u;
+}
+
+static void p67_save_tile_hidden(const struct canopus_context_v1 *ctx,
+                                 const char *tile_key,
+                                 uint8_t hidden)
+{
+    char kv_key[LUMINKIT_KEY_MAX + 12u];
+
+    if (ctx == 0 || tile_key == 0 || tile_key[0] == '\0' ||
+        !canopus_services_has(ctx, CANOPUS_SVC_KV, 1) ||
+        ctx->kv == 0 || ctx->kv->set_bool == 0) {
+        return;
+    }
+    p67_tile_kv_key(kv_key, sizeof(kv_key), tile_key);
+    (void)ctx->kv->set_bool(ctx, kv_key, hidden ? 1 : 0);
+}
+
 static void p67_clear_widget_refs(void)
 {
     uint32_t i;
-    s_p67_cc.lk_grid = 0;
+    s_p67_cc.park_obj = 0;
     s_p67_cc.mounted_cc_root = 0;
-    s_p67_cc.last_hidden = 0u;
+    s_p67_cc.mounted_active_grid = 0;
+    s_p67_cc.mounted_inactive_grid = 0;
+    s_p67_cc.mounted_edit_btn = 0;
+    s_p67_cc.parked = 0u;
+    s_p67_cc.last_edit_mode = 0u;
+    s_p67_cc.last_tiles_enabled = 1u;
     for (i = 0u; i < LUMINKIT_MAX_TILES; i++) {
+        s_p67_cc.tiles[i].item_obj = 0;
         s_p67_cc.tiles[i].btn_obj = 0;
         s_p67_cc.tiles[i].img_obj = 0;
         s_p67_cc.tiles[i].label_obj = 0;
         s_p67_cc.tiles[i].sub_obj = 0;
+        s_p67_cc.tiles[i].badge_obj = 0;
+        s_p67_cc.tiles[i].edit_lbl_obj = 0;
     }
 }
 
@@ -296,8 +404,19 @@ static void p67_apply_tile_visual(struct p67_tile_entry *e)
     uint32_t text_col;
     uint32_t opa;
     const char *icon_src;
+    uint8_t edit_mode;
+    uint8_t tiles_enabled;
 
-    if (e == 0 || !e->used || e->btn_obj == 0) return;
+    if (e == 0 || !e->used || e->btn_obj == 0 || e->item_obj == 0) return;
+
+    edit_mode = *(volatile uint8_t *)(uintptr_t)P67_043_CC_EDIT_MODE_ADDR;
+    tiles_enabled = luminkit_core_tile_enabled() ? 1u : 0u;
+
+    if (!tiles_enabled || (e->user_hidden && edit_mode == 0u)) {
+        p67_add_flag(e->item_obj, P67_LV_FLAG_HIDDEN);
+    } else {
+        p67_clear_flag(e->item_obj, P67_LV_FLAG_HIDDEN);
+    }
 
     text_col = (e->state == LUMINKIT_TILE_STATE_UNAVAILABLE)
         ? P67_COLOR_TEXT_DIM : P67_COLOR_TEXT_MAIN;
@@ -325,12 +444,56 @@ static void p67_apply_tile_visual(struct p67_tile_entry *e)
                 e->img_obj, icon_src);
         }
     }
+    if (e->badge_obj != 0) {
+        ((void (*)(void *, const void *))(uintptr_t)FW_LVX_IMAGE_SET_SRC)(
+            e->badge_obj, e->user_hidden ? P67_CC_ICON_ADD : P67_CC_ICON_DELETE);
+        p67_align_to(e->badge_obj, e->btn_obj, P67_LV_ALIGN_TOP_RIGHT, 0, 0);
+        if (edit_mode != 0u) {
+            p67_clear_flag(e->badge_obj, P67_LV_FLAG_HIDDEN);
+        } else {
+            p67_add_flag(e->badge_obj, P67_LV_FLAG_HIDDEN);
+        }
+    }
+    if (e->edit_lbl_obj != 0) {
+        ((void (*)(void *, const char *))(uintptr_t)FW_LVX_LABEL_SET_TEXT)(
+            e->edit_lbl_obj, e->label);
+        if (edit_mode != 0u) {
+            p67_clear_flag(e->edit_lbl_obj, P67_LV_FLAG_HIDDEN);
+        } else {
+            p67_add_flag(e->edit_lbl_obj, P67_LV_FLAG_HIDDEN);
+        }
+    }
+}
+
+static void p67_sync_edit_containers(void)
+{
+    uint8_t edit_mode = *(volatile uint8_t *)(uintptr_t)P67_043_CC_EDIT_MODE_ADDR;
+    void *inactive_grid = s_p67_cc.mounted_inactive_grid;
+    void *divider = *(void *volatile *)(uintptr_t)P67_043_CC_DIVIDER_ADDR;
+    void *cc_root = s_p67_cc.mounted_cc_root;
+
+    if (inactive_grid != 0) {
+        if (edit_mode != 0u && p67_obj_get_child_cnt(inactive_grid) > 0u) {
+            p67_clear_flag(inactive_grid, P67_LV_FLAG_HIDDEN);
+            if (divider != 0) p67_clear_flag(divider, P67_LV_FLAG_HIDDEN);
+        } else {
+            p67_add_flag(inactive_grid, P67_LV_FLAG_HIDDEN);
+            if (divider != 0) p67_add_flag(divider, P67_LV_FLAG_HIDDEN);
+        }
+        ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(inactive_grid);
+    }
+    if (s_p67_cc.mounted_active_grid != 0) {
+        ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(s_p67_cc.mounted_active_grid);
+    }
+    if (cc_root != 0) {
+        ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(cc_root);
+    }
 }
 
 static void p67_sync_visuals_now(void)
 {
     uint32_t i;
-    if (s_p67_cc.lk_grid == 0) return;
+    if (s_p67_cc.park_obj == 0) return;
     for (i = 0u; i < LUMINKIT_MAX_TILES; i++) {
         if (s_p67_cc.tiles[i].used && s_p67_cc.tiles[i].btn_obj != 0) {
             p67_apply_tile_visual(&s_p67_cc.tiles[i]);
@@ -339,11 +502,71 @@ static void p67_sync_visuals_now(void)
     s_p67_cc.visual_dirty = 0u;
 }
 
-static void p67_on_grid_delete(void *event)
+static void p67_park_tiles(void)
+{
+    uint32_t i;
+    if (s_p67_cc.park_obj == 0 || s_p67_cc.parked) return;
+    for (i = 0u; i < LUMINKIT_MAX_TILES; i++) {
+        if (s_p67_cc.tiles[i].used && s_p67_cc.tiles[i].item_obj != 0) {
+            p67_obj_set_parent(s_p67_cc.tiles[i].item_obj, s_p67_cc.park_obj);
+        }
+    }
+    s_p67_cc.parked = 1u;
+}
+
+static void p67_unpark_tiles(void)
+{
+    uint32_t i;
+    void *active_grid = *(void *volatile *)(uintptr_t)P67_043_CC_ACTIVE_GRID_ADDR;
+    void *inactive_grid = *(void *volatile *)(uintptr_t)P67_043_CC_INACTIVE_GRID_ADDR;
+
+    if (!s_p67_cc.parked) return;
+    s_p67_cc.mounted_active_grid = active_grid;
+    s_p67_cc.mounted_inactive_grid = inactive_grid;
+
+    for (i = 0u; i < LUMINKIT_MAX_TILES; i++) {
+        struct p67_tile_entry *e = &s_p67_cc.tiles[i];
+        void *target_grid;
+        if (!e->used || e->item_obj == 0) continue;
+        target_grid = (e->user_hidden && inactive_grid != 0) ? inactive_grid : active_grid;
+        if (target_grid != 0) {
+            p67_obj_set_parent(e->item_obj, target_grid);
+        }
+    }
+    s_p67_cc.parked = 0u;
+    p67_sync_visuals_now();
+    p67_sync_edit_containers();
+}
+
+static void p67_on_park_delete(void *event)
 {
     (void)event;
     p67_clear_widget_refs();
     s_p67_cc.struct_dirty = 1u;
+}
+
+static void p67_on_edit_btn_event(void *event)
+{
+    uint32_t code;
+    if (!s_p67_cc.active || event == 0) return;
+    code = ((uint32_t (*)(void *))(uintptr_t)FW_LVX_EVENT_GET_CODE)(event);
+    if (code == P67_LV_EVT_SHORT_CLICKED) {
+        p67_park_tiles();
+    } else if (code == P67_LV_EVT_RELEASED) {
+        p67_unpark_tiles();
+        s_p67_cc.last_edit_mode = *(volatile uint8_t *)(uintptr_t)P67_043_CC_EDIT_MODE_ADDR;
+    }
+}
+
+static struct p67_tile_entry *p67_find_tile_by_id(int32_t tile_id)
+{
+    uint32_t i;
+    for (i = 0u; i < LUMINKIT_MAX_TILES; i++) {
+        if (s_p67_cc.tiles[i].used && s_p67_cc.tiles[i].tile_id == tile_id) {
+            return &s_p67_cc.tiles[i];
+        }
+    }
+    return 0;
 }
 
 static void p67_on_tile_event(void *event)
@@ -351,12 +574,33 @@ static void p67_on_tile_event(void *event)
     uint32_t code;
     void *ud;
     int32_t tile_id;
+    uint8_t edit_mode;
 
     if (!s_p67_cc.active || event == 0) return;
     code = ((uint32_t (*)(void *))(uintptr_t)FW_LVX_EVENT_GET_CODE)(event);
     ud = ((void *(*)(void *))(uintptr_t)FW_LVX_EVENT_GET_USER_DATA)(event);
     tile_id = (int32_t)(intptr_t)ud;
     if (tile_id <= 0) return;
+
+    edit_mode = *(volatile uint8_t *)(uintptr_t)P67_043_CC_EDIT_MODE_ADDR;
+    if (edit_mode != 0u) {
+        if (code == P67_LV_EVT_SHORT_CLICKED) {
+            struct p67_tile_entry *e = p67_find_tile_by_id(tile_id);
+            void *active_grid = s_p67_cc.mounted_active_grid;
+            void *inactive_grid = s_p67_cc.mounted_inactive_grid;
+            void *target_grid;
+            if (e == 0 || e->item_obj == 0) return;
+            e->user_hidden = e->user_hidden ? 0u : 1u;
+            p67_save_tile_hidden(s_p67_cc.ctx, e->tile_key, e->user_hidden);
+            target_grid = (e->user_hidden && inactive_grid != 0) ? inactive_grid : active_grid;
+            if (target_grid != 0) {
+                p67_obj_set_parent(e->item_obj, target_grid);
+            }
+            p67_apply_tile_visual(e);
+            p67_sync_edit_containers();
+        }
+        return;
+    }
 
     if (code == P67_LV_EVT_SHORT_CLICKED) {
         (void)luminkit_core_dispatch_tile_click(tile_id);
@@ -379,11 +623,28 @@ static uint32_t p67_count_tiles(void)
 
 static void p67_unmount_grid_if_alive(void *current_cc_root)
 {
-    if (s_p67_cc.lk_grid != 0 && s_p67_cc.mounted_cc_root == current_cc_root &&
+    if (s_p67_cc.park_obj != 0 && s_p67_cc.mounted_cc_root == current_cc_root &&
         current_cc_root != 0) {
-        void *grid = s_p67_cc.lk_grid;
+        void *park = s_p67_cc.park_obj;
+        void *active_grid = s_p67_cc.mounted_active_grid;
+        void *inactive_grid = s_p67_cc.mounted_inactive_grid;
+        uint32_t i;
+        void *items[LUMINKIT_MAX_TILES];
+        for (i = 0u; i < LUMINKIT_MAX_TILES; i++) {
+            items[i] = s_p67_cc.tiles[i].used ? s_p67_cc.tiles[i].item_obj : 0;
+        }
         p67_clear_widget_refs();
-        p67_obj_delete(grid);
+        for (i = 0u; i < LUMINKIT_MAX_TILES; i++) {
+            if (items[i] != 0) p67_obj_delete(items[i]);
+        }
+        p67_obj_delete(park);
+        if (active_grid != 0) {
+            ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(active_grid);
+        }
+        if (inactive_grid != 0) {
+            ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(inactive_grid);
+        }
+        ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(current_cc_root);
     } else {
         p67_clear_widget_refs();
     }
@@ -402,56 +663,78 @@ static void *p67_box_create(void *parent)
 static void p67_mount_grid(void *cc_root)
 {
     uint32_t count;
-    uint32_t rows;
-    int32_t grid_h;
     uint32_t i;
-    uint32_t idx = 0u;
-    void *grid;
+    void *active_grid;
+    void *inactive_grid;
+    void *edit_btn;
+    void *park;
 
     count = p67_count_tiles();
-    if (cc_root == 0 || count == 0u || !luminkit_core_tile_enabled()) {
+    active_grid = *(void *volatile *)(uintptr_t)P67_043_CC_ACTIVE_GRID_ADDR;
+    inactive_grid = *(void *volatile *)(uintptr_t)P67_043_CC_INACTIVE_GRID_ADDR;
+    edit_btn = *(void *volatile *)(uintptr_t)P67_043_CC_EDIT_BTN_ADDR;
+    if (cc_root == 0 || active_grid == 0 || count == 0u || !luminkit_core_tile_enabled()) {
         return;
     }
 
-    grid = p67_box_create(cc_root);
-    if (grid == 0) return;
+    /* Park anchor child inside cc_root tracks cc_root destruction safely. */
+    park = p67_box_create(cc_root);
+    if (park == 0) return;
 
-    rows = (count + 1u) / 2u;
-    grid_h = (int32_t)(rows * 128u + (rows > 0u ? (rows - 1u) * 12u : 0u) + 12u);
+    p67_clear_flag(park, P67_LV_FLAG_SCROLLABLE);
+    p67_add_flag(park, P67_LV_FLAG_HIDDEN);
+    p67_set_size(park, 0, 0);
+    p67_add_event(park, p67_on_park_delete, P67_LV_EVT_DELETE, 0);
 
-    p67_clear_flag(grid, P67_LV_FLAG_SCROLLABLE);
-    p67_set_size(grid, 336, grid_h);
-    p67_style_set(grid, P67_STYLE_BG_OPA, 0u);
-    p67_style_set(grid, P67_STYLE_BORDER_WIDTH, 0u);
-    p67_style_set(grid, P67_STYLE_PAD_TOP, 0u);
-    p67_style_set(grid, P67_STYLE_PAD_BOTTOM, 0u);
-    p67_style_set(grid, P67_STYLE_PAD_LEFT, 0u);
-    p67_style_set(grid, P67_STYLE_PAD_RIGHT, 0u);
-    p67_add_event(grid, p67_on_grid_delete, P67_LV_EVT_DELETE, 0);
-
-    s_p67_cc.lk_grid = grid;
+    s_p67_cc.park_obj = park;
     s_p67_cc.mounted_cc_root = cc_root;
+    s_p67_cc.mounted_active_grid = active_grid;
+    s_p67_cc.mounted_inactive_grid = inactive_grid;
+    s_p67_cc.parked = 0u;
+
+    if (edit_btn != 0 && edit_btn != s_p67_cc.mounted_edit_btn) {
+        p67_add_event(edit_btn, p67_on_edit_btn_event, P67_LV_EVT_SHORT_CLICKED, 0);
+        p67_add_event(edit_btn, p67_on_edit_btn_event, P67_LV_EVT_RELEASED, 0);
+        s_p67_cc.mounted_edit_btn = edit_btn;
+    }
 
     for (i = 0u; i < LUMINKIT_MAX_TILES; i++) {
         struct p67_tile_entry *e = &s_p67_cc.tiles[i];
+        void *target_grid;
+        void *item;
         void *btn;
         void *lbl;
-        int32_t col;
-        int32_t row;
+        void *badge;
+        void *edit_lbl;
         int has_sub;
 
         if (!e->used) continue;
 
-        btn = p67_box_create(grid);
-        if (btn == 0) continue;
+        target_grid = (e->user_hidden && inactive_grid != 0) ? inactive_grid : active_grid;
+        item = p67_box_create(target_grid);
+        if (item == 0) continue;
 
-        col = (int32_t)(idx & 1u);
-        row = (int32_t)(idx >> 1u);
+        p67_clear_flag(item, P67_LV_FLAG_SCROLLABLE);
+        p67_clear_flag(item, P67_LV_FLAG_CLICKABLE);
+        p67_set_size(item, 156, (int32_t)P67_LV_SIZE_CONTENT);
+        p67_style_set(item, P67_STYLE_BG_OPA, 0u);
+        p67_style_set(item, P67_STYLE_CLIP_CORNER, 0u);
+        p67_style_set(item, P67_STYLE_BORDER_WIDTH, 0u);
+        p67_style_set(item, P67_STYLE_PAD_TOP, 0u);
+        p67_style_set(item, P67_STYLE_PAD_BOTTOM, 0u);
+        p67_style_set(item, P67_STYLE_PAD_LEFT, 0u);
+        p67_style_set(item, P67_STYLE_PAD_RIGHT, 0u);
+
+        btn = p67_box_create(item);
+        if (btn == 0) {
+            p67_obj_delete(item);
+            continue;
+        }
 
         p67_clear_flag(btn, P67_LV_FLAG_SCROLLABLE);
         p67_add_flag(btn, P67_LV_FLAG_CLICKABLE);
         p67_set_size(btn, 156, 128);
-        p67_align(btn, P67_LV_ALIGN_TOP_LEFT, 6 + col * 168, row * 140);
+        p67_align(btn, P67_LV_ALIGN_TOP_LEFT, 0, 0);
         p67_style_set(btn, P67_STYLE_RADIUS, 36u);
         p67_style_set(btn, P67_STYLE_CLIP_CORNER, 1u);
         p67_style_set(btn, P67_STYLE_BORDER_WIDTH, 0u);
@@ -466,10 +749,13 @@ static void p67_mount_grid(void *cc_root)
         p67_add_event(btn, p67_on_tile_event, P67_LV_EVT_LONG_PRESSED,
                       (void *)(intptr_t)e->tile_id);
 
+        e->item_obj = item;
         e->btn_obj = btn;
         e->img_obj = 0;
         e->label_obj = 0;
         e->sub_obj = 0;
+        e->badge_obj = 0;
+        e->edit_lbl_obj = 0;
 
         e->has_icon = (p67_tile_icon_for_state(e) != 0) ? 1u : 0u;
         has_sub = (!e->has_icon && e->subtitle[0] != '\0') ? 1 : 0;
@@ -510,13 +796,95 @@ static void p67_mount_grid(void *cc_root)
             }
         }
 
+        badge = ((void *(*)(void *, const void *))(uintptr_t)
+                     FW_LVX_IMAGE_CREATE)(item, 0);
+        if (badge != 0) {
+            p67_add_flag(badge, P67_LV_FLAG_CLICKABLE);
+            ((void (*)(void *, const void *))(uintptr_t)FW_LVX_IMAGE_SET_SRC)(
+                badge, e->user_hidden ? P67_CC_ICON_ADD : P67_CC_ICON_DELETE);
+            p67_align_to(badge, btn, P67_LV_ALIGN_TOP_RIGHT, 0, 0);
+            p67_add_event(badge, p67_on_tile_event, P67_LV_EVT_SHORT_CLICKED,
+                          (void *)(intptr_t)e->tile_id);
+            e->badge_obj = badge;
+        }
+
+        edit_lbl = ((void *(*)(void *))(uintptr_t)FW_LVX_LABEL_CREATE)(item);
+        if (edit_lbl != 0) {
+            ((void (*)(void *, const void *, uint32_t, uint32_t))(uintptr_t)
+                 FW_LVX_STYLE_APPLY)(edit_lbl,
+                                     (const void *)(uintptr_t)FW_STYLE_MISANS_MEDIUM_24,
+                                     255u, 0u);
+            p67_set_size(edit_lbl, 156, (int32_t)P67_LV_SIZE_CONTENT);
+            p67_style_set(edit_lbl, P67_STYLE_TEXT_COLOR, P67_COLOR_TEXT_MAIN);
+            p67_style_set(edit_lbl, P67_STYLE_TEXT_ALIGN, P67_TEXT_ALIGN_CENTER);
+            p67_align_to(edit_lbl, btn, P67_LV_ALIGN_OUT_BOTTOM_MID, 0, 8);
+            e->edit_lbl_obj = edit_lbl;
+        }
+
         p67_apply_tile_visual(e);
-        idx++;
     }
 
-    ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(cc_root);
+    s_p67_cc.last_edit_mode = *(volatile uint8_t *)(uintptr_t)P67_043_CC_EDIT_MODE_ADDR;
+    s_p67_cc.last_tiles_enabled = luminkit_core_tile_enabled() ? 1u : 0u;
+    p67_sync_edit_containers();
     s_p67_cc.struct_dirty = 0u;
     s_p67_cc.visual_dirty = 0u;
+}
+
+static void p67_center_focus_tree(void *obj, uint32_t depth, uint32_t *budget)
+{
+    uint32_t cnt;
+    uint32_t i;
+
+    if (obj == 0 || depth > 5u || budget == 0 || *budget == 0u) return;
+    (*budget)--;
+
+    p67_style_set(obj, P67_STYLE_TEXT_ALIGN, P67_TEXT_ALIGN_CENTER);
+
+    cnt = p67_obj_get_child_cnt(obj);
+    if (cnt > 32u) cnt = 32u;
+    for (i = 0u; i < cnt; i++) {
+        void *child = p67_obj_get_child(obj, (int32_t)i);
+        if (child != 0) {
+            p67_center_focus_tree(child, depth + 1u, budget);
+        }
+    }
+}
+
+static void p67_focus_center_tick(void)
+{
+    void *root = *(void *volatile *)(uintptr_t)P67_043_FOCUS_ROOT_ADDR;
+    uint64_t uid;
+    uint32_t seq;
+    uint32_t budget;
+
+    if (root == 0) {
+        s_p67_cc.last_focus_root = 0;
+        s_p67_cc.last_focus_uid = 0u;
+        s_p67_cc.last_focus_seq = 0u;
+        return;
+    }
+
+    {
+        uint32_t uid_lo = *(volatile uint32_t *)(uintptr_t)P67_043_FOCUS_UID_ADDR;
+        uint32_t uid_hi = *(volatile uint32_t *)(uintptr_t)(P67_043_FOCUS_UID_ADDR + 4u);
+        uid = ((uint64_t)uid_hi << 32) | (uint64_t)uid_lo;
+    }
+    if (!luminkit_focus_owns_uid(uid)) return;
+
+    seq = luminkit_focus_sequence();
+    if (root == s_p67_cc.last_focus_root &&
+        uid == s_p67_cc.last_focus_uid &&
+        seq == s_p67_cc.last_focus_seq) {
+        return;
+    }
+
+    budget = 48u;
+    p67_center_focus_tree(root, 0u, &budget);
+    ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(root);
+    s_p67_cc.last_focus_root = root;
+    s_p67_cc.last_focus_uid = uid;
+    s_p67_cc.last_focus_seq = seq;
 }
 
 static void p67_widget_tick(void);
@@ -525,16 +893,17 @@ static void p67_ui_tick(void)
 {
     void *cc_root;
     uint8_t edit_mode;
-    uint8_t should_hide;
+    uint8_t tiles_enabled;
     uint32_t count;
 
     if (!s_p67_cc.active) return;
 
+    p67_focus_center_tick();
     p67_widget_tick();
 
     cc_root = *(void *volatile *)(uintptr_t)P67_043_CC_ROOT_PTR_ADDR;
     if (cc_root == 0) {
-        if (s_p67_cc.lk_grid != 0 || s_p67_cc.mounted_cc_root != 0) {
+        if (s_p67_cc.park_obj != 0 || s_p67_cc.mounted_cc_root != 0) {
             p67_clear_widget_refs();
             s_p67_cc.struct_dirty = 1u;
         }
@@ -547,6 +916,10 @@ static void p67_ui_tick(void)
         s_p67_cc.struct_dirty = 1u;
     }
 
+    if (s_p67_cc.parked) {
+        p67_unpark_tiles();
+    }
+
     if (s_p67_cc.struct_dirty) {
         p67_unmount_grid_if_alive(cc_root);
         if (count > 0u && luminkit_core_tile_enabled()) {
@@ -555,23 +928,21 @@ static void p67_ui_tick(void)
             s_p67_cc.struct_dirty = 0u;
             s_p67_cc.visual_dirty = 0u;
         }
-    } else if (s_p67_cc.lk_grid == 0 && count > 0u && luminkit_core_tile_enabled()) {
+    } else if (s_p67_cc.park_obj == 0 && count > 0u && luminkit_core_tile_enabled()) {
         p67_mount_grid(cc_root);
     } else if (s_p67_cc.visual_dirty) {
         p67_sync_visuals_now();
     }
 
-    if (s_p67_cc.lk_grid != 0) {
+    if (s_p67_cc.park_obj != 0) {
         edit_mode = *(volatile uint8_t *)(uintptr_t)P67_043_CC_EDIT_MODE_ADDR;
-        should_hide = (edit_mode != 0u || !luminkit_core_tile_enabled()) ? 1u : 0u;
-        if (should_hide != s_p67_cc.last_hidden) {
-            if (should_hide) {
-                p67_add_flag(s_p67_cc.lk_grid, P67_LV_FLAG_HIDDEN);
-            } else {
-                p67_clear_flag(s_p67_cc.lk_grid, P67_LV_FLAG_HIDDEN);
-            }
-            ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(cc_root);
-            s_p67_cc.last_hidden = should_hide;
+        tiles_enabled = luminkit_core_tile_enabled() ? 1u : 0u;
+        if (edit_mode != s_p67_cc.last_edit_mode ||
+            tiles_enabled != s_p67_cc.last_tiles_enabled) {
+            s_p67_cc.last_edit_mode = edit_mode;
+            s_p67_cc.last_tiles_enabled = tiles_enabled;
+            p67_sync_visuals_now();
+            p67_sync_edit_containers();
         }
     }
 }
@@ -1569,7 +1940,9 @@ static int32_t p67_043_on_activate(const struct canopus_context_v1 *ctx)
     luminkit_focus_backend_reset();
     canopus_memset(&s_p67_cc, 0, sizeof(s_p67_cc));
     canopus_memset(&s_p67_w, 0, sizeof(s_p67_w));
+    s_p67_cc.ctx = ctx;
     s_p67_cc.canopus_timer_id = -1;
+    s_p67_cc.last_tiles_enabled = 1u;
     s_p67_cc.active = 1u;
     s_p67_w.active = 1u;
 
@@ -1654,6 +2027,8 @@ static int32_t p67_043_tile_attach(const struct canopus_context_v1 *ctx,
     e->tile_id = tile_id;
     e->tile_kind = desc->tile_kind;
     e->state = desc->initial_state;
+    (void)luminkit_str_copy(e->tile_key, sizeof(e->tile_key), desc->tile_key);
+    e->user_hidden = p67_load_tile_hidden(ctx != 0 ? ctx : s_p67_cc.ctx, e->tile_key);
     (void)luminkit_str_copy(e->label, sizeof(e->label), desc->label);
     (void)luminkit_str_copy(e->subtitle, sizeof(e->subtitle), desc->subtitle);
     (void)luminkit_str_copy(e->icon_active, sizeof(e->icon_active), desc->icon_active_path);
