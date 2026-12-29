@@ -180,6 +180,45 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def decode_png_rows(path):
+    data = Path(path).read_bytes()
+    pos, w, h, ct, idat = 8, 0, 0, 0, bytearray()
+    while pos < len(data):
+        ln = struct.unpack(">I", data[pos:pos + 4])[0]
+        ty = data[pos + 4:pos + 8]
+        ch = data[pos + 8:pos + 8 + ln]
+        pos += 12 + ln
+        if ty == b"IHDR":
+            w, h, _, ct = struct.unpack(">IIBB", ch[:10])
+        elif ty == b"IDAT":
+            idat.extend(ch)
+    bpp = 4 if ct == 6 else 3
+    raw = zlib.decompress(bytes(idat))
+    stride = w * bpp
+    rows = []
+    prev = bytearray(stride)
+    for y in range(h):
+        f = raw[y * (stride + 1)]
+        row = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = row[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if f == 1:
+                row[i] = (row[i] + a) & 0xFF
+            elif f == 2:
+                row[i] = (row[i] + b) & 0xFF
+            elif f == 3:
+                row[i] = (row[i] + ((a + b) >> 1)) & 0xFF
+            elif f == 4:
+                pr = a + b - c
+                pa, pb, pc = abs(pr - a), abs(pr - b), abs(pr - c)
+                row[i] = (row[i] + (a if pa <= pb and pa <= pc else (b if pb <= pc else c))) & 0xFF
+        rows.append(row)
+        prev = row
+    return rows, bpp
+
+
 def make_preview_png(path, w=212, h=520):
     rows = b"".join(b"\0" + bytes([30, 80, 180]) * w for _ in range(h))
     def chunk(tag, data):
@@ -518,6 +557,42 @@ def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
             if min(card_rgb) < 200 or min(wrgb(s_card, 80, 120)) < 200:
                 raise RuntimeError(f"p67 widget card click did not open Flashlight page (rgb={card_rgb}, {s_card})")
 
+            # 4. Swipe right back to Widget Deck, scroll down to demo_custom buttons
+            run_ctl(miragectl, args.library, "swipe", device, 15, 240, 310, 240, 300)
+            time.sleep(1.5)
+            btn_y = None
+            s_cinit = None
+            for _ in range(5):
+                s_cinit = wtake("widget-05-custom-initial")
+                rows, bpp = png_rows(s_cinit)
+                c_ys = [
+                    y for y in range(70, len(rows) - 30)
+                    if rows[y][36 * bpp + 2] >= 190 and rows[y][36 * bpp + 1] >= 80 and rows[y][36 * bpp] < 80
+                    and rows[y][196 * bpp] >= 190 and rows[y][196 * bpp + 1] >= 100 and rows[y][196 * bpp + 2] < 60
+                ]
+                if len(c_ys) >= 16:
+                    btn_y = c_ys[len(c_ys) // 2]
+                    break
+                run_ctl(miragectl, args.library, "swipe", device, 168, 400, 168, 120, 350)
+                time.sleep(1.0)
+            if btn_y is None:
+                raise RuntimeError(f"p67 demo_custom button row not found after scrolling ({s_cinit})")
+            record["p67_custom_btn_y"] = btn_y
+
+            # Tap "+20%" button -> live patches label "60%" -> "80%" and bar 60 -> 80
+            run_ctl(miragectl, args.library, "tap", device, 90, btn_y)
+            time.sleep(1.2)
+            wtake("widget-06-custom-patched")
+
+            # Tap "Open" button -> opens Flashlight page
+            run_ctl(miragectl, args.library, "tap", device, 245, btn_y)
+            time.sleep(1.8)
+            s_cop = wtake("widget-07-custom-open-page")
+            cop_rgb = wrgb(s_cop, 168, 240)
+            record["widget_custom_open_rgb"] = cop_rgb
+            if min(cop_rgb) < 200 or min(wrgb(s_cop, 80, 120)) < 200:
+                raise RuntimeError(f"p67 custom widget Open click did not open Flashlight page (rgb={cop_rgb}, {s_cop})")
+
             record["widget_walk"] = "passed"
             record["widget_shots_dir"] = str(shots)
         else:
@@ -552,6 +627,8 @@ def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
                 "WIDGET_ACTION key=demo_metric code=0 count=1 rc=0",
                 "WIDGET_ACTION key=demo_metric code=1 open_rc=0",
                 "WIDGET_ACTION key=demo_card code=0 open_rc=0",
+                "WIDGET_ACTION key=demo_custom code=10 val=80 rc=0",
+                "WIDGET_ACTION key=demo_custom code=11 open_rc=0",
             ):
                 if marker not in probe:
                     raise RuntimeError(f"Missing widget_walk probe marker '{marker}' in: {probe!r}")
@@ -561,6 +638,14 @@ def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
         record["status"] = "passed"
         print(f"PASS p67 043 ({expected_mode}): {probe.strip()}")
     except Exception as exc:
+        try:
+            run_ctl(miragectl, args.library, "shutdown", device, check=False)
+            time.sleep(2)
+            record["demo_probe"] = run_ctl(miragectl, args.library, "fs", "get", device, "nand_data",
+                                           "/canopus/m.luminkit_demo/demo_probe.txt").replace("\r", "").strip()
+            print(f"DEBUG demo_probe on failure:\n{record['demo_probe']}")
+        except Exception:
+            pass
         record["status"] = "failed"
         record["error"] = str(exc)
         raise
@@ -786,8 +871,7 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
         if args.widget_walk:
             wshots = work / "widget-shots"
             wshots.mkdir(parents=True, exist_ok=True)
-            sys.path.insert(0, str(canopus_root / "scripts/emu"))
-            from ui_pages import png_rows
+            png_rows = decode_png_rows
 
             def wtake(name):
                 p = wshots / f"{name}.png"
@@ -836,14 +920,58 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
             if min(wcard_rgb) < 200:
                 raise RuntimeError(f"q66 widget card click did not open Flashlight page (rgb={wcard_rgb}, {s_wcard})")
 
-            # 4. Return to Watchface (2 right swipes), then swipe RIGHT once -> verify Control Center intact
+            # 4. Swipe right back to LuminKit Widgets (demo_custom is visible below demo_card)
+            run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
+            time.sleep(1.8)
+            btn_y = None
+            s_cinit = None
+            for _ in range(4):
+                s_cinit = wtake("widget-05-custom-initial")
+                rows, bpp = png_rows(s_cinit)
+                c_ys = [
+                    y for y in range(80, min(480, len(rows) - 10))
+                    if rows[y][28 * bpp + 2] >= 190 and rows[y][28 * bpp + 1] >= 80 and rows[y][28 * bpp] < 80
+                    and rows[y][120 * bpp] >= 190 and rows[y][120 * bpp + 1] >= 100 and rows[y][120 * bpp + 2] < 60
+                ]
+                if len(c_ys) >= 16:
+                    btn_y = c_ys[len(c_ys) // 2]
+                    break
+                mid_rgb = wrgb(s_cinit, 106, 260)
+                if max(mid_rgb) < 20:
+                    run_ctl(miragectl, args.library, "tap", device, 106, 20, check=False)
+                    time.sleep(0.8)
+                elif min(mid_rgb) >= 200:
+                    run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
+                    time.sleep(1.8)
+                else:
+                    run_ctl(miragectl, args.library, "swipe", device, 106, 390, 106, 220, 250)
+                    time.sleep(1.0)
+            if btn_y is None:
+                raise RuntimeError(f"q66 demo_custom button row not found after scrolling ({s_cinit})")
+            record["q66_custom_btn_y"] = btn_y
+
+            # Tap "+20%" button -> live patches label "60%" -> "80%" and bar 60 -> 80
+            run_ctl(miragectl, args.library, "tap", device, 60, btn_y)
+            time.sleep(1.2)
+            wtake("widget-06-custom-patched")
+
+            # Tap "Open" button -> opens Flashlight page
+            run_ctl(miragectl, args.library, "tap", device, 152, btn_y)
+            time.sleep(1.8)
+            s_cop = wtake("widget-07-custom-open-page")
+            cop_rgb = wrgb(s_cop, 106, 260)
+            record["widget_custom_open_rgb"] = cop_rgb
+            if min(cop_rgb) < 200 or min(wrgb(s_cop, 60, 160)) < 200:
+                raise RuntimeError(f"q66 custom widget Open click did not open Flashlight page (rgb={cop_rgb}, {s_cop})")
+
+            # 5. Return to Watchface (2 right swipes), then swipe RIGHT once -> verify Control Center intact
             run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
             time.sleep(1.5)
             run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
             time.sleep(1.5)
             run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
             time.sleep(1.5)
-            s_cc = wtake("widget-05-cc-intact")
+            s_cc = wtake("widget-08-cc-intact")
             if s_cc.stat().st_size < 4000:
                 raise RuntimeError(f"q66 Control Center looks blank after widget injection ({s_cc})")
 
@@ -887,6 +1015,8 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
                 "WIDGET_ACTION key=demo_metric code=0 count=1 rc=0",
                 "WIDGET_ACTION key=demo_metric code=1 open_rc=0",
                 "WIDGET_ACTION key=demo_card code=0 open_rc=0",
+                "WIDGET_ACTION key=demo_custom code=10 val=80 rc=0",
+                "WIDGET_ACTION key=demo_custom code=11 open_rc=0",
             ):
                 if marker not in probe:
                     raise RuntimeError(f"Missing widget_walk probe marker '{marker}' in: {probe!r}")
@@ -894,6 +1024,14 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
         record["status"] = "passed"
         print(f"PASS q66 {args.target} ({expected_mode}): {probe.strip()}")
     except Exception as exc:
+        try:
+            run_ctl(miragectl, args.library, "shutdown", device, check=False)
+            time.sleep(2)
+            record["demo_probe"] = run_ctl(miragectl, args.library, "fs", "get", device, "nand_data",
+                                           "/canopus/m.luminkit_demo/demo_probe.txt").replace("\r", "").strip()
+            print(f"DEBUG demo_probe on failure:\n{record['demo_probe']}")
+        except Exception:
+            pass
         record["status"] = "failed"
         record["error"] = str(exc)
         raise

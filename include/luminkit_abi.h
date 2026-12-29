@@ -28,13 +28,15 @@ extern "C" {
 /* -------------------------------------------------------------------------- */
 
 #define LUMINKIT_ABI_MAJOR 1u
-#define LUMINKIT_ABI_MINOR 2u
+#define LUMINKIT_ABI_MINOR 3u
 
-#define LUMINKIT_MAGIC_SERVICE  UINT32_C(0x314B4D4C) /* "LMK1" */
-#define LUMINKIT_MAGIC_DISCOVER UINT32_C(0x444B4D4C) /* "LMKD" */
-#define LUMINKIT_MAGIC_READY    UINT32_C(0x524B4D4C) /* "LMKR" */
-#define LUMINKIT_MAGIC_STOP     UINT32_C(0x534B4D4C) /* "LMKS" */
-#define LUMINKIT_MAGIC_CMD      UINT32_C(0x434B4D4C) /* "LMKC" */
+#define LUMINKIT_MAGIC_SERVICE       UINT32_C(0x314B4D4C) /* "LMK1" */
+#define LUMINKIT_MAGIC_DISCOVER      UINT32_C(0x444B4D4C) /* "LMKD" */
+#define LUMINKIT_MAGIC_READY         UINT32_C(0x524B4D4C) /* "LMKR" */
+#define LUMINKIT_MAGIC_STOP          UINT32_C(0x534B4D4C) /* "LMKS" */
+#define LUMINKIT_MAGIC_CMD           UINT32_C(0x434B4D4C) /* "LMKC" */
+#define LUMINKIT_MAGIC_WIDGET_CANVAS UINT32_C(0x43574B4C) /* "LKWC" */
+#define LUMINKIT_MAGIC_WIDGET_PATCH  UINT32_C(0x50574B4C) /* "LKWP" */
 
 /* Canopus ctx->bus topics (each strictly < 32 bytes). */
 #define LUMINKIT_BUS_TOPIC_DISCOVER "luminkit/discover"
@@ -76,10 +78,13 @@ extern "C" {
 #define LUMINKIT_TARGET_ID_MAX  48u
 #define LUMINKIT_FAMILY_MAX     24u
 
-#define LUMINKIT_MAX_WIDGETS    16u
-#define LUMINKIT_MAX_ISLANDS    8u
-#define LUMINKIT_MAX_TILES      16u
-#define LUMINKIT_MAX_NOTIFS     16u
+#define LUMINKIT_MAX_WIDGETS           16u
+#define LUMINKIT_MAX_ISLANDS           8u
+#define LUMINKIT_MAX_TILES             16u
+#define LUMINKIT_MAX_NOTIFS            16u
+#define LUMINKIT_WIDGET_MAX_NODES      16u
+#define LUMINKIT_WIDGET_NODE_POOL_MAX  48u
+#define LUMINKIT_WIDGET_NODE_TEXT_MAX  96u
 
 /* -------------------------------------------------------------------------- */
 /* Capability & Backend Readiness Model                                       */
@@ -178,6 +183,192 @@ struct luminkit_widget_update_v1 {
     const void *payload;      /* NULL = keep existing */
     uint32_t payload_len;
     uint32_t flags;
+};
+
+/* --- Domain 1 Extension (ABI 1.3): Free-Form Declarative Widget Canvas --- */
+
+#define LUMINKIT_WCOORD_AUTO     INT32_C(-32768)
+#define LUMINKIT_WCOORD_PCT_FLAG INT32_C(0x40000000)
+#define LUMINKIT_WCOORD_PCT(pct) \
+    ((int32_t)(LUMINKIT_WCOORD_PCT_FLAG | ((int32_t)(pct) & 0x3FFF)))
+#define LUMINKIT_WCOORD_IS_PCT(v) \
+    ((((uint32_t)(v)) & UINT32_C(0xFFFF0000)) == UINT32_C(0x40000000))
+#define LUMINKIT_WCOORD_PCT_VAL(v) ((int32_t)(((uint32_t)(v)) & 0x3FFFu))
+
+enum luminkit_widget_align {
+    LUMINKIT_WALIGN_TOP_LEFT     = 1u,
+    LUMINKIT_WALIGN_TOP_MID      = 2u,
+    LUMINKIT_WALIGN_TOP_RIGHT    = 3u,
+    LUMINKIT_WALIGN_BOTTOM_LEFT  = 4u,
+    LUMINKIT_WALIGN_BOTTOM_MID   = 5u,
+    LUMINKIT_WALIGN_BOTTOM_RIGHT = 6u,
+    LUMINKIT_WALIGN_LEFT_MID     = 7u,
+    LUMINKIT_WALIGN_RIGHT_MID    = 8u,
+    LUMINKIT_WALIGN_CENTER       = 9u,
+};
+
+enum luminkit_widget_container_layout {
+    LUMINKIT_WLAYOUT_ABSOLUTE = 0u,
+    LUMINKIT_WLAYOUT_COLUMN   = 1u,
+    LUMINKIT_WLAYOUT_ROW      = 2u,
+    LUMINKIT_WLAYOUT_GRID     = 3u,
+};
+
+enum luminkit_widget_cross_align {
+    LUMINKIT_WCROSS_START  = 0u,
+    LUMINKIT_WCROSS_CENTER = 1u,
+    LUMINKIT_WCROSS_END    = 2u,
+};
+
+enum luminkit_widget_node_type {
+    LUMINKIT_WNODE_BOX    = 1u,
+    LUMINKIT_WNODE_LABEL  = 2u,
+    LUMINKIT_WNODE_IMAGE  = 3u,
+    LUMINKIT_WNODE_BAR    = 4u,
+    LUMINKIT_WNODE_BUTTON = 5u,
+};
+
+enum luminkit_widget_font_size {
+    LUMINKIT_WFONT_SMALL  = 0u, /* 24px */
+    LUMINKIT_WFONT_MEDIUM = 1u, /* 28px */
+    LUMINKIT_WFONT_LARGE  = 2u, /* 32px on p67 / 28px on q66 */
+};
+
+enum luminkit_widget_text_align {
+    LUMINKIT_WTALIGN_DEFAULT = 0u,
+    LUMINKIT_WTALIGN_LEFT    = 1u,
+    LUMINKIT_WTALIGN_CENTER  = 2u,
+    LUMINKIT_WTALIGN_RIGHT   = 3u,
+};
+
+#define LUMINKIT_WCANVAS_FLAG_INLINE  (1u << 0)
+#define LUMINKIT_WCANVAS_FLAG_NO_CLIP (1u << 1)
+
+#define LUMINKIT_WNODE_FLAG_HIDDEN      (1u << 0)
+#define LUMINKIT_WNODE_FLAG_CLICKABLE   (1u << 1)
+#define LUMINKIT_WNODE_FLAG_CLIP_CORNER (1u << 2)
+
+#define LUMINKIT_WPATCH_TEXT      (1u << 0)
+#define LUMINKIT_WPATCH_BAR_VALUE (1u << 1)
+#define LUMINKIT_WPATCH_BAR_RANGE (1u << 2)
+#define LUMINKIT_WPATCH_BG_COLOR  (1u << 3)
+#define LUMINKIT_WPATCH_FG_COLOR  (1u << 4)
+#define LUMINKIT_WPATCH_BORDER    (1u << 5)
+#define LUMINKIT_WPATCH_OPA       (1u << 6)
+#define LUMINKIT_WPATCH_HIDDEN    (1u << 7)
+#define LUMINKIT_WPATCH_GEOMETRY  (1u << 8)
+#define LUMINKIT_WPATCH_SCALE     (1u << 9)
+
+struct luminkit_widget_node_v1 {
+    uint16_t node_id;           /* creator-chosen non-zero ID for patching */
+    uint8_t type;               /* enum luminkit_widget_node_type */
+    int8_t parent_index;        /* -1 = card root, >= 0 = index of ancestor BOX */
+    uint8_t align;              /* enum luminkit_widget_align (0 => TOP_LEFT) */
+    uint8_t layout_mode;        /* BOX only: enum luminkit_widget_container_layout */
+    uint8_t cross_align;        /* BOX only: enum luminkit_widget_cross_align */
+    uint8_t grid_cols;          /* BOX GRID only (1..6) */
+    int32_t x;
+    int32_t y;
+    int32_t w;                  /* px, LUMINKIT_WCOORD_PCT, or LUMINKIT_WCOORD_AUTO */
+    int32_t h;                  /* px, LUMINKIT_WCOORD_PCT, or LUMINKIT_WCOORD_AUTO */
+    uint8_t pad_top;
+    uint8_t pad_bottom;
+    uint8_t pad_left;
+    uint8_t pad_right;
+    uint8_t gap;
+    uint8_t row_gap;
+    uint8_t radius;
+    uint8_t border_width;
+    uint8_t bg_opa;
+    uint8_t fg_opa;
+    uint8_t border_opa;
+    uint8_t opa;                /* 0 => 255 (opaque) unless explicitly 1..255 */
+    uint32_t bg_color;          /* 0x00RRGGBB */
+    uint32_t fg_color;          /* label text color / bar indicator color */
+    uint32_t border_color;
+    uint8_t font_size;          /* enum luminkit_widget_font_size */
+    uint8_t text_align;         /* enum luminkit_widget_text_align */
+    uint16_t flags;             /* LUMINKIT_WNODE_FLAG_* */
+    uint16_t click_action;      /* action_code on tap (0 => LUMINKIT_WIDGET_ACTION_CLICK) */
+    uint16_t long_press_action; /* action_code on long press (0 => LUMINKIT_WIDGET_ACTION_LONG_PRESS) */
+    uint16_t scale_x;           /* IMAGE: 256 = 1.0x (0 => 256) */
+    uint16_t scale_y;           /* IMAGE: 256 = 1.0x (0 => 256) */
+    int32_t value_min;          /* BAR min */
+    int32_t value_max;          /* BAR max (0 => 100 when min==0) */
+    int32_t value_cur;          /* BAR current value */
+    char text[LUMINKIT_WIDGET_NODE_TEXT_MAX]; /* LABEL/BUTTON UTF-8 or IMAGE path */
+};
+
+struct luminkit_widget_canvas_v1 {
+    uint32_t magic;        /* LUMINKIT_MAGIC_WIDGET_CANVAS */
+    uint32_t struct_size;  /* sizeof(struct luminkit_widget_canvas_v1) */
+    int32_t width;         /* px, PCT of deck_width, or 0/AUTO for full deck */
+    int32_t height;        /* px or 0/AUTO for default height */
+    uint32_t flags;        /* LUMINKIT_WCANVAS_FLAG_* */
+    uint32_t bg_color;
+    uint32_t border_color;
+    uint8_t bg_opa;
+    uint8_t border_opa;
+    uint8_t border_width;
+    uint8_t radius;
+    uint8_t pad_top;
+    uint8_t pad_bottom;
+    uint8_t pad_left;
+    uint8_t pad_right;
+    uint8_t layout_mode;   /* enum luminkit_widget_container_layout */
+    uint8_t cross_align;   /* enum luminkit_widget_cross_align */
+    uint8_t gap;
+    uint8_t row_gap;
+    uint8_t grid_cols;
+    uint8_t margin_bottom;
+    uint8_t reserved[2];
+    uint32_t node_count;
+    const struct luminkit_widget_node_v1 *nodes;
+};
+
+struct luminkit_widget_node_patch_v1 {
+    uint16_t node_id;
+    uint16_t hidden_val;   /* 1 = hide, 0 = show (when LUMINKIT_WPATCH_HIDDEN) */
+    uint32_t mask;         /* LUMINKIT_WPATCH_* */
+    int32_t x;
+    int32_t y;
+    int32_t w;
+    int32_t h;
+    uint8_t align;
+    uint8_t border_width;
+    uint8_t bg_opa;
+    uint8_t fg_opa;
+    uint8_t border_opa;
+    uint8_t opa;
+    uint8_t reserved[2];
+    uint32_t bg_color;
+    uint32_t fg_color;
+    uint32_t border_color;
+    uint16_t scale_x;
+    uint16_t scale_y;
+    int32_t value_min;
+    int32_t value_max;
+    int32_t value_cur;
+    char text[LUMINKIT_WIDGET_NODE_TEXT_MAX];
+};
+
+struct luminkit_widget_patch_v1 {
+    uint32_t magic;       /* LUMINKIT_MAGIC_WIDGET_PATCH */
+    uint32_t struct_size; /* sizeof(struct luminkit_widget_patch_v1) */
+    uint32_t patch_count;
+    const struct luminkit_widget_node_patch_v1 *patches;
+};
+
+struct luminkit_widget_metrics_v1 {
+    uint32_t struct_size;
+    uint16_t screen_width;
+    uint16_t screen_height;
+    uint16_t deck_width;
+    uint16_t default_card_radius;
+    uint16_t max_nodes_per_widget;
+    uint16_t node_pool_free;
+    uint16_t node_pool_capacity;
+    uint16_t reserved;
 };
 
 /* -------------------------------------------------------------------------- */
@@ -395,6 +586,17 @@ struct luminkit_service_v1 {
     int32_t (*open_page)(uint32_t expected_gen,
                          uint32_t app_id,
                          uint32_t page_id);
+
+    /* Added in ABI 1.3: free-form declarative widget canvas, partial patching,
+     * and runtime display/pool metrics. */
+    int32_t (*widget_set_canvas)(uint32_t expected_gen,
+                                 int32_t widget_id,
+                                 const struct luminkit_widget_canvas_v1 *canvas);
+    int32_t (*widget_patch_nodes)(uint32_t expected_gen,
+                                  int32_t widget_id,
+                                  const struct luminkit_widget_patch_v1 *patch);
+    int32_t (*widget_query_metrics)(uint32_t expected_gen,
+                                    struct luminkit_widget_metrics_v1 *out_metrics);
 };
 
 struct luminkit_page_req_v1 {
@@ -464,6 +666,10 @@ enum luminkit_cmd_op {
     LUMINKIT_CMD_TILE_UPDATE        = 15u,
     /* Added in ABI 1.2 */
     LUMINKIT_CMD_OPEN_PAGE          = 16u,
+    /* Added in ABI 1.3 */
+    LUMINKIT_CMD_WIDGET_SET_CANVAS  = 17u,
+    LUMINKIT_CMD_WIDGET_PATCH_NODES = 18u,
+    LUMINKIT_CMD_WIDGET_METRICS     = 19u,
 };
 
 struct luminkit_cmd_reply_v1 {

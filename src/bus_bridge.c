@@ -154,6 +154,20 @@ static void on_cmd(const struct canopus_context_v1 *ctx,
         }
         break;
     }
+    case LUMINKIT_CMD_WIDGET_SET_CANVAS:
+        rc = svc->widget_set_canvas(
+            gen, msg->handle_id,
+            (const struct luminkit_widget_canvas_v1 *)msg->in_data);
+        break;
+    case LUMINKIT_CMD_WIDGET_PATCH_NODES:
+        rc = svc->widget_patch_nodes(
+            gen, msg->handle_id,
+            (const struct luminkit_widget_patch_v1 *)msg->in_data);
+        break;
+    case LUMINKIT_CMD_WIDGET_METRICS:
+        rc = svc->widget_query_metrics(
+            gen, (struct luminkit_widget_metrics_v1 *)msg->out_data);
+        break;
     default:
         rc = LUMINKIT_ERR_ARGUMENT;
         break;

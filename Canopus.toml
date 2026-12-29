@@ -19,6 +19,7 @@ sources = [
   "src/quickapp_bridge.c",
   "src/manager_ui.c",
   "src/target_adapter.c",
+  "src/widget_layout.c",
   "${CANOPUS_ROOT}/runtime/control/canopus_control.c",
 ]
 include_dirs = ["include"]

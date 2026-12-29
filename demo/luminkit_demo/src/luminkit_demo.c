@@ -10,6 +10,7 @@
 #include "canopus_module_entry.h"
 #include "canopus_memory.h"
 #include "luminkit_client.h"
+#include "luminkit_widget_dsl.h"
 
 #define DEMO_MODULE_ID "luminkit_demo"
 #define DEMO_MAGIC     UINT32_C(0x314B4D44) /* "DMK1" */
@@ -26,7 +27,9 @@ static int32_t s_toggle_tile_id = 0;
 static int32_t s_action_tile_id = 0;
 static int32_t s_metric_widget_id = 0;
 static int32_t s_card_widget_id = 0;
+static int32_t s_custom_widget_id = 0;
 static uint32_t s_metric_clicks = 0u;
+static uint32_t s_custom_pct = 60u;
 static uint32_t s_runs = 0u;
 static uint32_t s_passed_checks = 0u;
 static uint32_t s_total_checks = 0u;
@@ -191,11 +194,11 @@ static void register_live_tiles(const struct canopus_context_v1 *ctx,
 
 static void on_demo_widget_action(int32_t widget_id, uint32_t action_code, void *user_data)
 {
-    int is_metric = (user_data != 0);
+    uint32_t widget_tag = (uint32_t)(uintptr_t)user_data;
     char line[160];
     uint32_t pos = 0u;
 
-    if (is_metric && action_code == LUMINKIT_WIDGET_ACTION_CLICK) {
+    if (widget_tag == 1u && action_code == LUMINKIT_WIDGET_ACTION_CLICK) {
         struct luminkit_widget_update_v1 wupd;
         char val_buf[24];
         uint32_t vpos = 0u;
@@ -222,7 +225,7 @@ static void on_demo_widget_action(int32_t widget_id, uint32_t action_code, void 
         return;
     }
 
-    if (is_metric && action_code == LUMINKIT_WIDGET_ACTION_LONG_PRESS) {
+    if (widget_tag == 1u && action_code == LUMINKIT_WIDGET_ACTION_LONG_PRESS) {
         int32_t rc = luminkit_open_page(&s_client, DEMO_TARGET_PAGE_APP_ID, DEMO_TARGET_PAGE_PAGE_ID);
         line[0] = '\0';
         append_str(line, &pos, sizeof(line), "WIDGET_ACTION key=demo_metric code=1 open_rc=");
@@ -232,7 +235,46 @@ static void on_demo_widget_action(int32_t widget_id, uint32_t action_code, void 
         return;
     }
 
-    if (!is_metric && action_code == LUMINKIT_WIDGET_ACTION_CLICK) {
+    if (widget_tag == 2u) {
+        if (action_code == 10u) {
+            struct luminkit_widget_patch_v1 patch;
+            struct luminkit_widget_node_patch_v1 pnodes[2];
+            char pct_buf[16];
+            uint32_t ppos = 0u;
+            int32_t rc;
+
+            s_custom_pct = (s_custom_pct >= 100u) ? 20u : (s_custom_pct + 20u);
+            pct_buf[0] = '\0';
+            append_u32(pct_buf, &ppos, sizeof(pct_buf), s_custom_pct);
+            append_str(pct_buf, &ppos, sizeof(pct_buf), "%");
+
+            luminkit_patch_init(&patch, pnodes);
+            (void)luminkit_patch_add_text(&patch, 1u, pct_buf);
+            (void)luminkit_patch_add_bar(&patch, 2u, (int32_t)s_custom_pct);
+            rc = luminkit_widget_patch_nodes(&s_client, widget_id, &patch);
+
+            line[0] = '\0';
+            append_str(line, &pos, sizeof(line), "WIDGET_ACTION key=demo_custom code=10 val=");
+            append_u32(line, &pos, sizeof(line), s_custom_pct);
+            append_str(line, &pos, sizeof(line), " rc=");
+            append_u32(line, &pos, sizeof(line), rc == 0 ? 0u : 1u);
+            append_str(line, &pos, sizeof(line), "\n");
+            write_probe(s_ctx, line);
+            return;
+        }
+        if (action_code == 11u) {
+            int32_t rc = luminkit_open_page(&s_client, DEMO_TARGET_PAGE_APP_ID, DEMO_TARGET_PAGE_PAGE_ID);
+            line[0] = '\0';
+            append_str(line, &pos, sizeof(line), "WIDGET_ACTION key=demo_custom code=11 open_rc=");
+            append_u32(line, &pos, sizeof(line), rc == 0 ? 0u : 1u);
+            append_str(line, &pos, sizeof(line), "\n");
+            write_probe(s_ctx, line);
+            return;
+        }
+        return;
+    }
+
+    if (widget_tag == 0u && action_code == LUMINKIT_WIDGET_ACTION_CLICK) {
         int32_t rc = luminkit_open_page(&s_client, DEMO_TARGET_PAGE_APP_ID, DEMO_TARGET_PAGE_PAGE_ID);
         line[0] = '\0';
         append_str(line, &pos, sizeof(line), "WIDGET_ACTION key=demo_card code=0 open_rc=");
@@ -246,12 +288,19 @@ static void register_live_widgets(const struct canopus_context_v1 *ctx,
                                   const struct luminkit_capabilities_v1 *caps)
 {
     struct luminkit_widget_desc_v1 wdesc;
-    char line[128];
+    struct luminkit_widget_canvas_v1 canvas;
+    struct luminkit_widget_node_v1 nodes[LUMINKIT_WIDGET_MAX_NODES];
+    int32_t hdr_row;
+    int32_t act_row;
+    int32_t idx;
+    char line[160];
     uint32_t pos = 0u;
 
     if (caps == 0 || caps->widget_backend != LUMINKIT_BACKEND_NATIVE) {
         return;
     }
+
+    s_custom_pct = 60u;
 
     canopus_memset(&wdesc, 0, sizeof(wdesc));
     wdesc.struct_size = sizeof(wdesc);
@@ -283,11 +332,57 @@ static void register_live_widgets(const struct canopus_context_v1 *ctx,
     wdesc.user_data = 0;
     s_card_widget_id = luminkit_widget_register(&s_client, &wdesc);
 
+    /* 3. Free-form declarative custom widget built via luminkit_widget_dsl.h */
+    luminkit_canvas_init(&canvas, nodes, LUMINKIT_WCOORD_AUTO, 148);
+    luminkit_canvas_set_style(&canvas, UINT32_C(0x00141E30), 255u, 28u);
+    luminkit_canvas_set_border(&canvas, UINT32_C(0x002E5AAC), 2u, 255u);
+    luminkit_canvas_set_padding(&canvas, 14u, 12u, 14u, 12u);
+    luminkit_canvas_set_layout(&canvas, LUMINKIT_WLAYOUT_COLUMN, LUMINKIT_WCROSS_START, 10u, 0u, 0u);
+
+    hdr_row = luminkit_canvas_add_box(&canvas, -1, 0u, LUMINKIT_WCOORD_AUTO, 32, 0u, 0u, 0u);
+    luminkit_node_set_box_layout(&canvas, hdr_row, LUMINKIT_WLAYOUT_ROW, LUMINKIT_WCROSS_CENTER, 6u, 0u, 0u);
+    idx = luminkit_canvas_add_label(&canvas, (int8_t)hdr_row, 0u, "Custom",
+                                    UINT32_C(0x00FFFFFF), LUMINKIT_WFONT_SMALL, LUMINKIT_WTALIGN_LEFT);
+    luminkit_node_set_size(&canvas, idx, LUMINKIT_WCOORD_PCT(60), 30);
+    idx = luminkit_canvas_add_label(&canvas, (int8_t)hdr_row, 1u, "60%",
+                                    UINT32_C(0x0018B87A), LUMINKIT_WFONT_SMALL, LUMINKIT_WTALIGN_RIGHT);
+    luminkit_node_set_size(&canvas, idx, LUMINKIT_WCOORD_AUTO, 30);
+
+    (void)luminkit_canvas_add_bar(&canvas, -1, 2u, LUMINKIT_WCOORD_AUTO, 16,
+                                  0, 100, 60, UINT32_C(0x0022304A), UINT32_C(0x0018B87A), 8u);
+
+    act_row = luminkit_canvas_add_box(&canvas, -1, 0u, LUMINKIT_WCOORD_AUTO, 42, 0u, 0u, 0u);
+    luminkit_node_set_box_layout(&canvas, act_row, LUMINKIT_WLAYOUT_ROW, LUMINKIT_WCROSS_CENTER, 10u, 0u, 0u);
+    (void)luminkit_canvas_add_button(&canvas, (int8_t)act_row, 3u, "+20%",
+                                     LUMINKIT_WCOORD_PCT(48), 40,
+                                     UINT32_C(0x00277AF7), UINT32_C(0x00FFFFFF),
+                                     LUMINKIT_WFONT_SMALL, 18u, 10u);
+    (void)luminkit_canvas_add_button(&canvas, (int8_t)act_row, 4u, "Open",
+                                     LUMINKIT_WCOORD_PCT(48), 40,
+                                     UINT32_C(0x00E68A00), UINT32_C(0x00FFFFFF),
+                                     LUMINKIT_WFONT_SMALL, 18u, 11u);
+
+    canopus_memset(&wdesc, 0, sizeof(wdesc));
+    wdesc.struct_size = sizeof(wdesc);
+    wdesc.owner_id = DEMO_MODULE_ID;
+    wdesc.widget_key = "demo_custom";
+    wdesc.title = "LK Custom";
+    wdesc.size_class = LUMINKIT_WIDGET_SIZE_MEDIUM;
+    wdesc.layout_kind = LUMINKIT_WIDGET_LAYOUT_CUSTOM;
+    wdesc.flags = LUMINKIT_WIDGET_FLAG_INTERACTIVE;
+    wdesc.payload = &canvas;
+    wdesc.payload_len = (uint32_t)sizeof(canvas);
+    wdesc.on_action = on_demo_widget_action;
+    wdesc.user_data = (void *)(uintptr_t)2u;
+    s_custom_widget_id = luminkit_widget_register(&s_client, &wdesc);
+
     line[0] = '\0';
     append_str(line, &pos, sizeof(line), "LIVE_WIDGETS metric=");
     append_u32(line, &pos, sizeof(line), s_metric_widget_id > 0 ? (uint32_t)s_metric_widget_id : 0u);
     append_str(line, &pos, sizeof(line), " card=");
     append_u32(line, &pos, sizeof(line), s_card_widget_id > 0 ? (uint32_t)s_card_widget_id : 0u);
+    append_str(line, &pos, sizeof(line), " custom=");
+    append_u32(line, &pos, sizeof(line), s_custom_widget_id > 0 ? (uint32_t)s_custom_widget_id : 0u);
     append_str(line, &pos, sizeof(line), "\n");
     write_probe(ctx, line);
 }

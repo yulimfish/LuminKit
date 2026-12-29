@@ -32,6 +32,10 @@ struct luminkit_target_info {
     uint8_t tile_backend;          /* enum luminkit_backend_state */
     uint8_t quickapp_backend;      /* enum luminkit_backend_state */
     uint8_t reserved[3];
+    uint16_t screen_width;         /* display width in px */
+    uint16_t screen_height;        /* display height in px */
+    uint16_t widget_deck_width;    /* usable card width inside widget deck */
+    uint16_t widget_default_radius;
 };
 
 struct luminkit_target_ops {
@@ -49,6 +53,9 @@ struct luminkit_target_ops {
                               const struct luminkit_widget_update_v1 *upd);
     int32_t (*widget_detach)(const struct canopus_context_v1 *ctx,
                              int32_t widget_id);
+    int32_t (*widget_canvas_sync)(const struct canopus_context_v1 *ctx,
+                                  int32_t widget_id,
+                                  uint8_t structural_change);
 
     /* Domain 2: Notification injection hooks */
     int32_t (*notify_dispatch)(const struct canopus_context_v1 *ctx,

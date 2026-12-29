@@ -9,6 +9,7 @@
  *  - LMK1 binary status query record for Canopus Supervisor diagnostics
  */
 #include "luminkit_core.h"
+#include "luminkit_widget_layout.h"
 #include "canopus_memory.h"
 
 /* -------------------------------------------------------------------------- */
@@ -86,6 +87,11 @@ struct lk_widget_slot {
     uint32_t refresh_ms;
     uint8_t payload[LUMINKIT_PAYLOAD_MAX];
     uint32_t payload_len;
+    uint8_t has_canvas;
+    uint8_t canvas_pad[3];
+    uint16_t node_start;
+    uint16_t node_pad;
+    struct luminkit_widget_canvas_v1 canvas;
     luminkit_widget_action_cb_t on_action;
     void *user_data;
 };
@@ -160,11 +166,72 @@ static struct {
     int32_t last_error;
     uint32_t notify_posted_total;
     uint32_t notify_seq;
+    uint16_t node_pool_used;
+    uint16_t node_pool_pad;
+    struct luminkit_widget_node_v1 node_pool[LUMINKIT_WIDGET_NODE_POOL_MAX];
     struct lk_widget_slot widgets[LUMINKIT_MAX_WIDGETS];
     struct lk_notify_slot notifs[LUMINKIT_MAX_NOTIFS];
     struct lk_island_slot islands[LUMINKIT_MAX_ISLANDS];
     struct lk_tile_slot tiles[LUMINKIT_MAX_TILES];
 } s_core;
+
+static void widget_pool_free(struct lk_widget_slot *slot)
+{
+    uint16_t start;
+    uint32_t cnt;
+    uint32_t i;
+    if (slot == 0 || !slot->has_canvas) return;
+
+    start = slot->node_start;
+    cnt = slot->canvas.node_count;
+    if (cnt > 0u && (uint32_t)start + cnt <= s_core.node_pool_used) {
+        uint32_t tail_start = (uint32_t)start + cnt;
+        uint32_t move_n = (uint32_t)s_core.node_pool_used - tail_start;
+        for (i = 0u; i < move_n; i++) {
+            s_core.node_pool[(uint32_t)start + i] = s_core.node_pool[tail_start + i];
+        }
+        if (move_n > 0u) {
+            for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+                struct lk_widget_slot *w = &s_core.widgets[i];
+                if (w != slot && w->used && w->has_canvas &&
+                    w->canvas.node_count > 0u && w->node_start > start) {
+                    w->node_start = (uint16_t)(w->node_start - (uint16_t)cnt);
+                }
+            }
+        }
+        s_core.node_pool_used = (uint16_t)(s_core.node_pool_used - (uint16_t)cnt);
+        for (i = s_core.node_pool_used; i < LUMINKIT_WIDGET_NODE_POOL_MAX; i++) {
+            canopus_memset(&s_core.node_pool[i], 0, sizeof(s_core.node_pool[i]));
+        }
+    }
+    slot->has_canvas = 0u;
+    slot->node_start = 0u;
+    canopus_memset(&slot->canvas, 0, sizeof(slot->canvas));
+}
+
+static int32_t widget_pool_store(struct lk_widget_slot *slot,
+                                 const struct luminkit_widget_canvas_v1 *canvas)
+{
+    uint32_t old_cnt;
+    uint32_t avail;
+    uint32_t i;
+
+    if (slot == 0 || canvas == 0) return LUMINKIT_ERR_ARGUMENT;
+    old_cnt = (slot->has_canvas) ? slot->canvas.node_count : 0u;
+    avail = (uint32_t)LUMINKIT_WIDGET_NODE_POOL_MAX - (uint32_t)s_core.node_pool_used + old_cnt;
+    if (canvas->node_count > avail) return LUMINKIT_ERR_NOMEM;
+
+    widget_pool_free(slot);
+    slot->canvas = *canvas;
+    slot->canvas.nodes = 0;
+    slot->has_canvas = 1u;
+    slot->node_start = s_core.node_pool_used;
+    for (i = 0u; i < canvas->node_count; i++) {
+        s_core.node_pool[s_core.node_pool_used + i] = canvas->nodes[i];
+    }
+    s_core.node_pool_used = (uint16_t)(s_core.node_pool_used + (uint16_t)canvas->node_count);
+    return LUMINKIT_OK;
+}
 
 static int32_t alloc_handle(void)
 {
@@ -400,38 +467,241 @@ static int32_t svc_widget_register(uint32_t expected_gen,
     if (free_idx < 0) return LUMINKIT_ERR_NOMEM;
 
     id = alloc_handle();
-    if ((desc->flags & LUMINKIT_WIDGET_FLAG_DRY_RUN) == 0u) {
-        if (s_core.adapter->ops.widget_attach == 0) {
-            return LUMINKIT_ERR_NOT_IMPLEMENTED;
+    {
+        const struct luminkit_widget_canvas_v1 *init_canvas = 0;
+        if (desc->payload != 0 && desc->payload_len == sizeof(struct luminkit_widget_canvas_v1)) {
+            const struct luminkit_widget_canvas_v1 *cand =
+                (const struct luminkit_widget_canvas_v1 *)desc->payload;
+            if (cand->magic == LUMINKIT_MAGIC_WIDGET_CANVAS) {
+                rc = luminkit_widget_canvas_validate(cand);
+                if (rc != LUMINKIT_OK) return rc;
+                if (cand->node_count >
+                    (uint32_t)LUMINKIT_WIDGET_NODE_POOL_MAX - (uint32_t)s_core.node_pool_used) {
+                    return LUMINKIT_ERR_NOMEM;
+                }
+                init_canvas = cand;
+            }
         }
-        rc = s_core.adapter->ops.widget_attach(s_core.ctx, id, desc);
+
+        slot = &s_core.widgets[free_idx];
+        canopus_memset(slot, 0, sizeof(*slot));
+        slot->used = 1u;
+        slot->dry_run = (desc->flags & LUMINKIT_WIDGET_FLAG_DRY_RUN) ? 1u : 0u;
+        slot->id = id;
+        (void)luminkit_str_copy(slot->owner_id, sizeof(slot->owner_id), desc->owner_id);
+        (void)luminkit_str_copy(slot->widget_key, sizeof(slot->widget_key), desc->widget_key);
+        (void)luminkit_str_copy(slot->title, sizeof(slot->title), desc->title);
+        (void)luminkit_str_copy(slot->subtitle, sizeof(slot->subtitle), desc->subtitle);
+        (void)luminkit_str_copy(slot->icon_path, sizeof(slot->icon_path), desc->icon_path);
+        slot->size_class = desc->size_class;
+        slot->layout_kind = desc->layout_kind;
+        slot->flags = desc->flags;
+        slot->refresh_ms = desc->refresh_ms;
+        if (init_canvas != 0) {
+            rc = widget_pool_store(slot, init_canvas);
+            if (rc != LUMINKIT_OK) {
+                canopus_memset(slot, 0, sizeof(*slot));
+                return rc;
+            }
+        } else {
+            slot->payload_len = desc->payload_len;
+            if (desc->payload_len > 0u) {
+                canopus_memcpy(slot->payload, desc->payload, desc->payload_len);
+            }
+        }
+        slot->on_action = desc->on_action;
+        slot->user_data = desc->user_data;
+
+        if ((desc->flags & LUMINKIT_WIDGET_FLAG_DRY_RUN) == 0u) {
+            if (s_core.adapter->ops.widget_attach == 0) {
+                widget_pool_free(slot);
+                canopus_memset(slot, 0, sizeof(*slot));
+                return LUMINKIT_ERR_NOT_IMPLEMENTED;
+            }
+            rc = s_core.adapter->ops.widget_attach(s_core.ctx, id, desc);
+            if (rc != LUMINKIT_OK) {
+                widget_pool_free(slot);
+                canopus_memset(slot, 0, sizeof(*slot));
+                s_core.last_error = rc;
+                return rc;
+            }
+        }
+    }
+    return id;
+}
+
+static int32_t apply_widget_patch_locked(struct lk_widget_slot *slot,
+                                         const struct luminkit_widget_patch_v1 *patch)
+{
+    uint32_t i;
+    int32_t rc;
+    struct luminkit_widget_node_v1 *nodes;
+
+    if (slot == 0 || !slot->has_canvas) return LUMINKIT_ERR_STATE;
+    rc = luminkit_widget_patch_validate(patch);
+    if (rc != LUMINKIT_OK) return rc;
+
+    nodes = &s_core.node_pool[slot->node_start];
+    for (i = 0u; i < patch->patch_count; i++) {
+        uint16_t target_id = patch->patches[i].node_id;
+        uint32_t j;
+        int found = 0;
+        for (j = 0u; j < slot->canvas.node_count; j++) {
+            if (nodes[j].node_id == target_id) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found) return LUMINKIT_ERR_NOTFOUND;
+    }
+
+    for (i = 0u; i < patch->patch_count; i++) {
+        const struct luminkit_widget_node_patch_v1 *p = &patch->patches[i];
+        uint32_t j;
+        for (j = 0u; j < slot->canvas.node_count; j++) {
+            struct luminkit_widget_node_v1 *n = &nodes[j];
+            if (n->node_id != p->node_id) continue;
+            if ((p->mask & LUMINKIT_WPATCH_TEXT) != 0u) {
+                (void)luminkit_str_copy(n->text, sizeof(n->text), p->text);
+            }
+            if ((p->mask & LUMINKIT_WPATCH_BAR_RANGE) != 0u) {
+                n->value_min = p->value_min;
+                n->value_max = p->value_max;
+            }
+            if ((p->mask & LUMINKIT_WPATCH_BAR_VALUE) != 0u) {
+                n->value_cur = p->value_cur;
+            }
+            if ((p->mask & LUMINKIT_WPATCH_BG_COLOR) != 0u) {
+                n->bg_color = p->bg_color;
+                n->bg_opa = p->bg_opa;
+            }
+            if ((p->mask & LUMINKIT_WPATCH_FG_COLOR) != 0u) {
+                n->fg_color = p->fg_color;
+                n->fg_opa = p->fg_opa;
+            }
+            if ((p->mask & LUMINKIT_WPATCH_BORDER) != 0u) {
+                n->border_color = p->border_color;
+                n->border_width = p->border_width;
+                n->border_opa = p->border_opa;
+            }
+            if ((p->mask & LUMINKIT_WPATCH_OPA) != 0u) {
+                n->opa = p->opa;
+            }
+            if ((p->mask & LUMINKIT_WPATCH_HIDDEN) != 0u) {
+                if (p->hidden_val != 0u) {
+                    n->flags |= LUMINKIT_WNODE_FLAG_HIDDEN;
+                } else {
+                    n->flags &= (uint16_t)~LUMINKIT_WNODE_FLAG_HIDDEN;
+                }
+            }
+            if ((p->mask & LUMINKIT_WPATCH_GEOMETRY) != 0u) {
+                if (p->align != 0u) n->align = p->align;
+                n->x = p->x;
+                n->y = p->y;
+                n->w = p->w;
+                n->h = p->h;
+            }
+            if ((p->mask & LUMINKIT_WPATCH_SCALE) != 0u) {
+                n->scale_x = p->scale_x;
+                n->scale_y = p->scale_y;
+            }
+        }
+    }
+
+    if (!slot->dry_run && s_core.adapter->ops.widget_canvas_sync != 0) {
+        rc = s_core.adapter->ops.widget_canvas_sync(s_core.ctx, slot->id, 0u);
         if (rc != LUMINKIT_OK) {
             s_core.last_error = rc;
             return rc;
         }
     }
+    return LUMINKIT_OK;
+}
 
-    slot = &s_core.widgets[free_idx];
-    canopus_memset(slot, 0, sizeof(*slot));
-    slot->used = 1u;
-    slot->dry_run = (desc->flags & LUMINKIT_WIDGET_FLAG_DRY_RUN) ? 1u : 0u;
-    slot->id = id;
-    (void)luminkit_str_copy(slot->owner_id, sizeof(slot->owner_id), desc->owner_id);
-    (void)luminkit_str_copy(slot->widget_key, sizeof(slot->widget_key), desc->widget_key);
-    (void)luminkit_str_copy(slot->title, sizeof(slot->title), desc->title);
-    (void)luminkit_str_copy(slot->subtitle, sizeof(slot->subtitle), desc->subtitle);
-    (void)luminkit_str_copy(slot->icon_path, sizeof(slot->icon_path), desc->icon_path);
-    slot->size_class = desc->size_class;
-    slot->layout_kind = desc->layout_kind;
-    slot->flags = desc->flags;
-    slot->refresh_ms = desc->refresh_ms;
-    slot->payload_len = desc->payload_len;
-    if (desc->payload_len > 0u) {
-        canopus_memcpy(slot->payload, desc->payload, desc->payload_len);
+static int32_t svc_widget_set_canvas(uint32_t expected_gen,
+                                     int32_t widget_id,
+                                     const struct luminkit_widget_canvas_v1 *canvas)
+{
+    uint32_t i;
+    int32_t rc = check_active_gen(expected_gen);
+    struct lk_widget_slot *slot = 0;
+
+    if (rc != LUMINKIT_OK) return rc;
+    if (!s_core.cfg.widget_enabled) return LUMINKIT_ERR_DISABLED;
+    if (widget_id <= 0) return LUMINKIT_ERR_ARGUMENT;
+
+    rc = luminkit_widget_canvas_validate(canvas);
+    if (rc != LUMINKIT_OK) return rc;
+
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        if (s_core.widgets[i].used && s_core.widgets[i].id == widget_id) {
+            slot = &s_core.widgets[i];
+            break;
+        }
     }
-    slot->on_action = desc->on_action;
-    slot->user_data = desc->user_data;
-    return id;
+    if (slot == 0) return LUMINKIT_ERR_NOTFOUND;
+    if (!slot->dry_run && s_core.adapter->ops.widget_canvas_sync == 0 &&
+        s_core.adapter->ops.widget_attach == 0) {
+        return LUMINKIT_ERR_NOT_IMPLEMENTED;
+    }
+
+    rc = widget_pool_store(slot, canvas);
+    if (rc != LUMINKIT_OK) return rc;
+
+    if (!slot->dry_run && s_core.adapter->ops.widget_canvas_sync != 0) {
+        rc = s_core.adapter->ops.widget_canvas_sync(s_core.ctx, widget_id, 1u);
+        if (rc != LUMINKIT_OK) {
+            s_core.last_error = rc;
+            return rc;
+        }
+    }
+    return LUMINKIT_OK;
+}
+
+static int32_t svc_widget_patch_nodes(uint32_t expected_gen,
+                                      int32_t widget_id,
+                                      const struct luminkit_widget_patch_v1 *patch)
+{
+    uint32_t i;
+    int32_t rc = check_active_gen(expected_gen);
+    struct lk_widget_slot *slot = 0;
+
+    if (rc != LUMINKIT_OK) return rc;
+    if (!s_core.cfg.widget_enabled) return LUMINKIT_ERR_DISABLED;
+    if (widget_id <= 0) return LUMINKIT_ERR_ARGUMENT;
+
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        if (s_core.widgets[i].used && s_core.widgets[i].id == widget_id) {
+            slot = &s_core.widgets[i];
+            break;
+        }
+    }
+    if (slot == 0) return LUMINKIT_ERR_NOTFOUND;
+    if (!slot->dry_run && s_core.adapter->ops.widget_canvas_sync == 0 &&
+        s_core.adapter->ops.widget_attach == 0) {
+        return LUMINKIT_ERR_NOT_IMPLEMENTED;
+    }
+    return apply_widget_patch_locked(slot, patch);
+}
+
+static int32_t svc_widget_query_metrics(uint32_t expected_gen,
+                                        struct luminkit_widget_metrics_v1 *out_metrics)
+{
+    int32_t rc = check_active_gen(expected_gen);
+    if (rc != LUMINKIT_OK) return rc;
+    if (out_metrics == 0 || out_metrics->struct_size < sizeof(*out_metrics)) {
+        return LUMINKIT_ERR_ARGUMENT;
+    }
+    out_metrics->screen_width = s_core.adapter->info.screen_width;
+    out_metrics->screen_height = s_core.adapter->info.screen_height;
+    out_metrics->deck_width = s_core.adapter->info.widget_deck_width;
+    out_metrics->default_card_radius = s_core.adapter->info.widget_default_radius;
+    out_metrics->max_nodes_per_widget = (uint16_t)LUMINKIT_WIDGET_MAX_NODES;
+    out_metrics->node_pool_free =
+        (uint16_t)(LUMINKIT_WIDGET_NODE_POOL_MAX - s_core.node_pool_used);
+    out_metrics->node_pool_capacity = (uint16_t)LUMINKIT_WIDGET_NODE_POOL_MAX;
+    out_metrics->reserved = 0u;
+    return LUMINKIT_OK;
 }
 
 static int32_t svc_widget_update(uint32_t expected_gen,
@@ -482,10 +752,26 @@ static int32_t svc_widget_update(uint32_t expected_gen,
         (void)luminkit_str_copy(slot->icon_path, sizeof(slot->icon_path), upd->icon_path);
     }
     if (upd->payload != 0) {
-        canopus_memset(slot->payload, 0, sizeof(slot->payload));
-        slot->payload_len = upd->payload_len;
-        if (upd->payload_len > 0u) {
-            canopus_memcpy(slot->payload, upd->payload, upd->payload_len);
+        if (upd->payload_len == sizeof(struct luminkit_widget_canvas_v1) &&
+            ((const struct luminkit_widget_canvas_v1 *)upd->payload)->magic ==
+                LUMINKIT_MAGIC_WIDGET_CANVAS) {
+            rc = svc_widget_set_canvas(
+                expected_gen, widget_id,
+                (const struct luminkit_widget_canvas_v1 *)upd->payload);
+            if (rc != LUMINKIT_OK) return rc;
+        } else if (upd->payload_len == sizeof(struct luminkit_widget_patch_v1) &&
+                   ((const struct luminkit_widget_patch_v1 *)upd->payload)->magic ==
+                       LUMINKIT_MAGIC_WIDGET_PATCH) {
+            rc = svc_widget_patch_nodes(
+                expected_gen, widget_id,
+                (const struct luminkit_widget_patch_v1 *)upd->payload);
+            if (rc != LUMINKIT_OK) return rc;
+        } else {
+            canopus_memset(slot->payload, 0, sizeof(slot->payload));
+            slot->payload_len = upd->payload_len;
+            if (upd->payload_len > 0u) {
+                canopus_memcpy(slot->payload, upd->payload, upd->payload_len);
+            }
         }
     }
     return LUMINKIT_OK;
@@ -503,6 +789,7 @@ static int32_t svc_widget_unregister(uint32_t expected_gen, int32_t widget_id)
             if (!s_core.widgets[i].dry_run && s_core.adapter->ops.widget_detach != 0) {
                 (void)s_core.adapter->ops.widget_detach(s_core.ctx, widget_id);
             }
+            widget_pool_free(&s_core.widgets[i]);
             canopus_memset(&s_core.widgets[i], 0, sizeof(s_core.widgets[i]));
             return LUMINKIT_OK;
         }
@@ -978,6 +1265,7 @@ static int32_t svc_unregister_owner(uint32_t expected_gen, const char *owner_id)
             if (!s_core.widgets[i].dry_run && s_core.adapter->ops.widget_detach != 0) {
                 (void)s_core.adapter->ops.widget_detach(s_core.ctx, s_core.widgets[i].id);
             }
+            widget_pool_free(&s_core.widgets[i]);
             canopus_memset(&s_core.widgets[i], 0, sizeof(s_core.widgets[i]));
             removed++;
         }
@@ -1052,6 +1340,9 @@ static struct luminkit_service_v1 s_service = {
     svc_tile_unregister,
     svc_unregister_owner,
     svc_open_page,
+    svc_widget_set_canvas,
+    svc_widget_patch_nodes,
+    svc_widget_query_metrics,
 };
 
 /* -------------------------------------------------------------------------- */
@@ -1157,6 +1448,8 @@ int32_t luminkit_core_deactivate(const struct canopus_context_v1 *ctx)
     }
 
     canopus_memset(s_core.widgets, 0, sizeof(s_core.widgets));
+    canopus_memset(s_core.node_pool, 0, sizeof(s_core.node_pool));
+    s_core.node_pool_used = 0u;
     canopus_memset(s_core.notifs, 0, sizeof(s_core.notifs));
     canopus_memset(s_core.islands, 0, sizeof(s_core.islands));
     canopus_memset(s_core.tiles, 0, sizeof(s_core.tiles));
@@ -1223,6 +1516,31 @@ int luminkit_core_is_active(void)
 int luminkit_core_widget_enabled(void)
 {
     return s_core.active != 0u && s_core.cfg.widget_enabled != 0u;
+}
+
+const struct luminkit_widget_canvas_v1 *luminkit_core_widget_get_canvas(
+    int32_t widget_id,
+    const struct luminkit_widget_node_v1 **out_nodes,
+    uint32_t *out_count)
+{
+    uint32_t i;
+    if (out_nodes != 0) *out_nodes = 0;
+    if (out_count != 0) *out_count = 0u;
+    if (widget_id <= 0) return 0;
+
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        const struct lk_widget_slot *slot = &s_core.widgets[i];
+        if (slot->used && slot->has_canvas && slot->id == widget_id) {
+            if (out_nodes != 0) {
+                *out_nodes = (slot->canvas.node_count > 0u)
+                    ? &s_core.node_pool[slot->node_start]
+                    : 0;
+            }
+            if (out_count != 0) *out_count = slot->canvas.node_count;
+            return &slot->canvas;
+        }
+    }
+    return 0;
 }
 
 int luminkit_core_tile_enabled(void)

@@ -6,8 +6,9 @@ Other Canopus ABI 2 modules (C or Rust) call LuminKit without linking against Lu
 
 Include LuminKit's public headers from `LuminKit/include/`:
 
-- `luminkit_abi.h` — binary ABI v1 types, constants, error codes, bus topics, and `struct luminkit_service_v1`.
+- `luminkit_abi.h` — binary ABI v1.3 types, constants, error codes, bus topics, and `struct luminkit_service_v1`.
 - `luminkit_client.h` — header-only C helper for discovery, lifecycle event binding, and typed calls.
+- `luminkit_widget_dsl.h` — header-only C builder & node-patch DSL for ABI 1.3 free-form declarative widgets.
 
 In your consumer module's `Canopus.toml`:
 
@@ -97,6 +98,10 @@ if (luminkit_query_caps(&s_lk, &caps) == LUMINKIT_OK) {
 
 ### 4.1 Widgets (`widget_*`)
 
+LuminKit supports both **classic template widgets** and **ABI 1.3 free-form declarative canvases**:
+
+#### 4.1.1 Template Widgets
+
 - `luminkit_widget_register(&s_lk, &desc)` -> positive `widget_id` or negative error
 - `luminkit_widget_update(&s_lk, widget_id, &upd)` -> `LUMINKIT_OK` or negative error
 - `luminkit_widget_unregister(&s_lk, widget_id)` -> `LUMINKIT_OK` or negative error
@@ -108,6 +113,60 @@ Key rules:
 - Layouts (`enum luminkit_widget_layout`): `CARD` (1), `METRIC` (2), `LIST` (3), `CUSTOM` (4). For `METRIC`/`CARD` layouts, `payload` (`payload_len` UTF-8 bytes) renders as the primary value/summary text below `title` and `subtitle`, and can be refreshed live via `luminkit_widget_update()`.
 - Interactive callbacks: set `LUMINKIT_WIDGET_FLAG_INTERACTIVE` and `on_action(widget_id, action_code, user_data)` to receive `LUMINKIT_WIDGET_ACTION_CLICK` (`0u`) and `LUMINKIT_WIDGET_ACTION_LONG_PRESS` (`1u`) on the LVGL UI thread (e.g., to update the widget live via `luminkit_widget_update()` or open a destination page via `luminkit_open_page()`).
 - Set `LUMINKIT_WIDGET_FLAG_DRY_RUN` to test registration/update/unregistration against the in-memory slot registry without mounting a native widget card.
+
+#### 4.1.2 Free-Form Declarative Widget Canvases (ABI 1.3)
+
+Creators can query display geometry and construct fully custom multi-node widgets using [`include/luminkit_widget_dsl.h`](../include/luminkit_widget_dsl.h):
+
+- `luminkit_widget_query_metrics(&s_lk, &metrics)` -> inspect active target `screen_width`, `screen_height`, `deck_width` (`326` on `p67`, `196` on `q66`), `default_card_radius`, `max_nodes_per_widget` (`16`), and shared `node_pool_free` / `node_pool_capacity` (`48`).
+- **Attaching a canvas** (either method works):
+  - **Inline during registration/update**: pass `wdesc.layout_kind = LUMINKIT_WIDGET_LAYOUT_CUSTOM`, `wdesc.payload = &canvas`, `wdesc.payload_len = sizeof(canvas)` (with `canvas.magic == LUMINKIT_MAGIC_WIDGET_CANVAS`).
+  - **Separate call**: `luminkit_widget_set_canvas(&s_lk, widget_id, &canvas)`.
+- **Card container & deck packing** (`struct luminkit_widget_canvas_v1`):
+  - `width` / `height` accept pixels, `LUMINKIT_WCOORD_PCT(1..100)`, or `LUMINKIT_WCOORD_AUTO` (full `deck_width` / `size_class` default height).
+  - Style: `bg_color` (`0x00RRGGBB`), `bg_opa`, `radius`, `border_color`, `border_width`, `border_opa`, `pad_top`/`pad_right`/`pad_bottom`/`pad_left`, `margin_bottom`.
+  - Flags: `LUMINKIT_WCANVAS_FLAG_INLINE` allows narrow cards (e.g. `LUMINKIT_WCOORD_PCT(48)`) to pack side-by-side on one row when they fit within `deck_width`; `LUMINKIT_WCANVAS_FLAG_NO_CLIP` disables corner clipping.
+- **Hierarchical layout & positioning**:
+  - `nodes[]` holds up to `LUMINKIT_WIDGET_MAX_NODES` (`16`) nodes, sharing `LUMINKIT_WIDGET_NODE_POOL_MAX` (`48`) slots across active custom widgets. Every `parent_index` must satisfy `-1 <= parent_index < current_index` and reference a `LUMINKIT_WNODE_BOX`.
+  - Container `layout_mode` (on canvas root or any `BOX`): `LUMINKIT_WLAYOUT_ABSOLUTE` (9-point anchors `LUMINKIT_WALIGN_*` + signed `x`/`y`), `COLUMN`, `ROW`, or `GRID` (`grid_cols` 1..6, `gap`, `row_gap`, `cross_align` `START`/`CENTER`/`END`).
+- **Node types & interaction**:
+  - `LUMINKIT_WNODE_BOX` (nested container/panel), `LABEL` (`WFONT_SMALL`/`MEDIUM`/`LARGE`, `WTALIGN_LEFT`/`CENTER`/`RIGHT`), `IMAGE` (LVGL asset path + `scale_x`/`scale_y` where `256 = 1.0x`), `BAR` (`value_min`/`value_max`/`value_cur`, track & fill colors), `BUTTON` (clickable styled pill with centered label).
+  - Set `click_action` / `long_press_action` (e.g. `10u`, `11u`) via `luminkit_canvas_add_button()` or `luminkit_node_set_actions()`; taps dispatch directly to `wdesc.on_action(widget_id, action_code, user_data)` on the UI thread.
+- **Live partial updates**:
+  - `luminkit_widget_patch_nodes(&s_lk, widget_id, &patch)` updates specific nodes by non-zero `node_id` without rebuilding the LVGL tree (`LUMINKIT_WPATCH_TEXT`, `BAR_VALUE`, `BAR_RANGE`, `BG_COLOR`, `FG_COLOR`, `BORDER`, `OPA`, `HIDDEN`, `GEOMETRY`, `SCALE`).
+
+Example using `luminkit_widget_dsl.h`:
+
+```c
+#include "luminkit_client.h"
+#include "luminkit_widget_dsl.h"
+
+struct luminkit_widget_canvas_v1 canvas;
+struct luminkit_widget_node_v1 nodes[LUMINKIT_WIDGET_MAX_NODES];
+int32_t hdr, row, lbl;
+
+luminkit_canvas_init(&canvas, nodes, LUMINKIT_WCOORD_AUTO, 148);
+luminkit_canvas_set_style(&canvas, 0x00141E30, 255u, 28u);
+luminkit_canvas_set_border(&canvas, 0x002E5AAC, 2u, 255u);
+luminkit_canvas_set_padding(&canvas, 14u, 12u, 14u, 12u);
+luminkit_canvas_set_layout(&canvas, LUMINKIT_WLAYOUT_COLUMN, LUMINKIT_WCROSS_START, 10u, 0u, 0u);
+
+hdr = luminkit_canvas_add_box(&canvas, -1, 0u, LUMINKIT_WCOORD_AUTO, 32, 0u, 0u, 0u);
+luminkit_node_set_box_layout(&canvas, hdr, LUMINKIT_WLAYOUT_ROW, LUMINKIT_WCROSS_CENTER, 6u, 0u, 0u);
+lbl = luminkit_canvas_add_label(&canvas, (int8_t)hdr, 0u, "Custom", 0x00FFFFFF, LUMINKIT_WFONT_SMALL, LUMINKIT_WTALIGN_LEFT);
+luminkit_node_set_size(&canvas, lbl, LUMINKIT_WCOORD_PCT(60), 30);
+lbl = luminkit_canvas_add_label(&canvas, (int8_t)hdr, 1u, "60%", 0x0018B87A, LUMINKIT_WFONT_SMALL, LUMINKIT_WTALIGN_RIGHT);
+luminkit_node_set_size(&canvas, lbl, LUMINKIT_WCOORD_AUTO, 30);
+
+(void)luminkit_canvas_add_bar(&canvas, -1, 2u, LUMINKIT_WCOORD_AUTO, 16, 0, 100, 60, 0x0022304A, 0x0018B87A, 8u);
+
+row = luminkit_canvas_add_box(&canvas, -1, 0u, LUMINKIT_WCOORD_AUTO, 42, 0u, 0u, 0u);
+luminkit_node_set_box_layout(&canvas, row, LUMINKIT_WLAYOUT_ROW, LUMINKIT_WCROSS_CENTER, 10u, 0u, 0u);
+(void)luminkit_canvas_add_button(&canvas, (int8_t)row, 3u, "+20%", LUMINKIT_WCOORD_PCT(48), 40,
+                                 0x00277AF7, 0x00FFFFFF, LUMINKIT_WFONT_SMALL, 18u, 10u);
+(void)luminkit_canvas_add_button(&canvas, (int8_t)row, 4u, "Open", LUMINKIT_WCOORD_PCT(48), 40,
+                                 0x00E68A00, 0x00FFFFFF, LUMINKIT_WFONT_SMALL, 18u, 11u);
+```
 
 ### 4.2 Notifications (`notify_*`)
 
@@ -160,8 +219,8 @@ Key rules:
 
 Callers that prefer not to retain a C vtable pointer (such as Rust modules without a C FFI wrapper) can publish a `struct luminkit_cmd_msg_v1` directly on `LUMINKIT_BUS_TOPIC_CMD` (`"luminkit/cmd"`). LuminKit executes the operation synchronously and stores the return code in `msg.reply->result`.
 
-As of **ABI 1.2**, all 16 service operations are supported over `luminkit/cmd`:
-`QUERY_CAPS` (1), `WIDGET_REG` (2), `WIDGET_UNREG` (3), `NOTIFY_POST` (4), `ISLAND_PUBLISH` (5), `ISLAND_DISMISS` (6), `TILE_REG` (7), `TILE_SET_STATE` (8), `TILE_UNREG` (9), `UNREG_OWNER` (10), `WIDGET_UPDATE` (11), `NOTIFY_CANCEL` (12), `NOTIFY_QUERY_QUOTA` (13), `ISLAND_UPDATE` (14), `TILE_UPDATE` (15), and `OPEN_PAGE` (16, with `struct luminkit_page_req_v1` in `in_data`).
+As of **ABI 1.3**, all 19 service operations are supported over `luminkit/cmd`:
+`QUERY_CAPS` (1), `WIDGET_REG` (2), `WIDGET_UNREG` (3), `NOTIFY_POST` (4), `ISLAND_PUBLISH` (5), `ISLAND_DISMISS` (6), `TILE_REG` (7), `TILE_SET_STATE` (8), `TILE_UNREG` (9), `UNREG_OWNER` (10), `WIDGET_UPDATE` (11), `NOTIFY_CANCEL` (12), `NOTIFY_QUERY_QUOTA` (13), `ISLAND_UPDATE` (14), `TILE_UPDATE` (15), `OPEN_PAGE` (16, with `struct luminkit_page_req_v1` in `in_data`), `WIDGET_SET_CANVAS` (17), `WIDGET_PATCH_NODES` (18), and `WIDGET_METRICS` (19).
 
 > **Reentrancy reminder**: Never publish on `luminkit/cmd` from inside a `ctx->bus` callback (such as `luminkit/ready`) — Canopus rejects recursive bus publishes with `CANOPUS_SVC_ERR_BUSY`. Use the direct `struct luminkit_service_v1 *` pointer carried in `luminkit/ready` instead.
 

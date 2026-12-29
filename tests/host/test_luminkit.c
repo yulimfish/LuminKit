@@ -20,6 +20,8 @@
 #include "luminkit_manager_ui.h"
 #include "luminkit_quickapp.h"
 #include "luminkit_target.h"
+#include "luminkit_widget_dsl.h"
+#include "luminkit_widget_layout.h"
 
 extern void luminkit_host_set_target_adapter(const struct luminkit_target_adapter *a);
 extern const struct canopus_module_descriptor_v1 *luminkit_host_descriptor(void);
@@ -1160,6 +1162,8 @@ static struct {
     int attach_calls;
     int refresh_calls;
     int detach_calls;
+    int canvas_sync_struct_calls;
+    int canvas_sync_visual_calls;
     int action_calls;
     uint32_t last_action_code;
     int32_t last_widget_id;
@@ -1193,6 +1197,20 @@ static int32_t mock_widget_detach(const struct canopus_context_v1 *ctx,
     (void)ctx;
     W.detach_calls++;
     W.last_widget_id = widget_id;
+    return LUMINKIT_OK;
+}
+
+static int32_t mock_widget_canvas_sync(const struct canopus_context_v1 *ctx,
+                                       int32_t widget_id,
+                                       uint8_t structural_change)
+{
+    (void)ctx;
+    W.last_widget_id = widget_id;
+    if (structural_change) {
+        W.canvas_sync_struct_calls++;
+    } else {
+        W.canvas_sync_visual_calls++;
+    }
     return LUMINKIT_OK;
 }
 
@@ -1295,6 +1313,212 @@ static void test_native_widget_dispatch(void)
     luminkit_host_set_target_adapter(0);
 }
 
+static void test_widget_layout_solver(void)
+{
+    struct luminkit_widget_canvas_v1 canvas;
+    struct luminkit_widget_node_v1 nodes[LUMINKIT_WIDGET_MAX_NODES];
+    struct luminkit_resolved_canvas resolved;
+    int32_t row_idx;
+    int32_t grid_idx;
+    int32_t i0, i1, i2, i3, abs_idx;
+
+    /* 1. Nested COLUMN root + ROW + GRID + ABSOLUTE anchors */
+    luminkit_canvas_init(&canvas, nodes, LUMINKIT_WCOORD_PCT(100), 220);
+    luminkit_canvas_set_padding(&canvas, 10u, 10u, 10u, 10u);
+    luminkit_canvas_set_layout(&canvas, LUMINKIT_WLAYOUT_COLUMN, LUMINKIT_WCROSS_START, 10u, 0u, 0u);
+
+    row_idx = luminkit_canvas_add_box(&canvas, -1, 1u, LUMINKIT_WCOORD_AUTO, 40, 0u, 0u, 0u);
+    luminkit_node_set_box_layout(&canvas, row_idx, LUMINKIT_WLAYOUT_ROW, LUMINKIT_WCROSS_CENTER, 10u, 0u, 0u);
+    i0 = luminkit_canvas_add_button(&canvas, (int8_t)row_idx, 2u, "L", LUMINKIT_WCOORD_AUTO, 30, 0u, 0u, 0u, 0u, 10u);
+    i1 = luminkit_canvas_add_button(&canvas, (int8_t)row_idx, 3u, "R", 60, 30, 0u, 0u, 0u, 0u, 11u);
+
+    grid_idx = luminkit_canvas_add_box(&canvas, -1, 4u, LUMINKIT_WCOORD_AUTO, 100, 0u, 0u, 0u);
+    luminkit_node_set_box_layout(&canvas, grid_idx, LUMINKIT_WLAYOUT_GRID, LUMINKIT_WCROSS_START, 10u, 8u, 2u);
+    i2 = luminkit_canvas_add_box(&canvas, (int8_t)grid_idx, 5u, LUMINKIT_WCOORD_AUTO, 30, 0u, 0u, 0u);
+    i3 = luminkit_canvas_add_box(&canvas, (int8_t)grid_idx, 6u, LUMINKIT_WCOORD_AUTO, 40, 0u, 0u, 0u);
+
+    assert(luminkit_widget_canvas_validate(&canvas) == LUMINKIT_OK);
+    luminkit_widget_layout_solve(&canvas, nodes, canvas.node_count, 200, 140, &resolved);
+    assert(resolved.card_w == 200 && resolved.card_h == 220);
+    /* inner_w = 180; ROW children: fixed=60, gap=10 -> auto_w = 180 - 60 - 10 = 110 */
+    assert(resolved.nodes[row_idx].x == 10 && resolved.nodes[row_idx].y == 10 && resolved.nodes[row_idx].w == 180);
+    assert(resolved.nodes[i0].x == 0 && resolved.nodes[i0].y == 5 && resolved.nodes[i0].w == 110 && resolved.nodes[i0].h == 30);
+    assert(resolved.nodes[i1].x == 120 && resolved.nodes[i1].y == 5 && resolved.nodes[i1].w == 60 && resolved.nodes[i1].h == 30);
+    /* GRID: cell_w = (180 - 10) / 2 = 85 */
+    assert(resolved.nodes[grid_idx].x == 10 && resolved.nodes[grid_idx].y == 60);
+    assert(resolved.nodes[i2].x == 0 && resolved.nodes[i2].y == 0 && resolved.nodes[i2].w == 85 && resolved.nodes[i2].h == 30);
+    assert(resolved.nodes[i3].x == 95 && resolved.nodes[i3].y == 0 && resolved.nodes[i3].w == 85 && resolved.nodes[i3].h == 40);
+
+    /* 2. ABSOLUTE bottom-right anchor */
+    luminkit_canvas_init(&canvas, nodes, 300, 120);
+    luminkit_canvas_set_padding(&canvas, 10u, 10u, 10u, 10u);
+    abs_idx = luminkit_canvas_add_box(&canvas, -1, 1u, 40, 20, 0u, 0u, 0u);
+    luminkit_node_set_pos(&canvas, abs_idx, LUMINKIT_WALIGN_BOTTOM_RIGHT, -5, -4);
+    luminkit_widget_layout_solve(&canvas, nodes, canvas.node_count, 326, 140, &resolved);
+    assert(resolved.nodes[abs_idx].x == (10 + (280 - 40) - 5));
+    assert(resolved.nodes[abs_idx].y == (10 + (100 - 20) - 4));
+
+    /* 3. Deck inline 2-column packing */
+    {
+        const int32_t cw[3] = {150, 150, 326};
+        const int32_t ch[3] = {100, 110, 120};
+        const uint8_t inl[3] = {1u, 1u, 0u};
+        const uint8_t mgn[3] = {0u, 16u, 0u};
+        int32_t px[3], py[3], tot = 0;
+        luminkit_widget_deck_pack(cw, ch, inl, mgn, 3u, 326, 12, px, py, &tot);
+        assert(px[0] == 0 && py[0] == 0);
+        assert(px[1] == 162 && py[1] == 0);
+        assert(px[2] == 0 && py[2] == 126); /* row_h=110 + max(gap=12, margin=16)=126 */
+        assert(tot == 258);
+    }
+}
+
+static void test_widget_canvas_api_and_patch(void)
+{
+    struct canopus_context_v1 ctx = make_ctx("host-test", 0);
+    struct luminkit_target_adapter native_adapter;
+    struct luminkit_client client;
+    struct luminkit_widget_metrics_v1 metrics;
+    struct luminkit_widget_desc_v1 desc;
+    struct luminkit_widget_canvas_v1 canvas;
+    struct luminkit_widget_node_v1 nodes[LUMINKIT_WIDGET_MAX_NODES];
+    struct luminkit_widget_patch_v1 patch;
+    struct luminkit_widget_node_patch_v1 pnodes[3];
+    const struct luminkit_widget_canvas_v1 *stored_c;
+    const struct luminkit_widget_node_v1 *stored_n = 0;
+    uint32_t stored_cnt = 0u;
+    int32_t wid1, wid2;
+    struct luminkit_cmd_msg_v1 cmsg;
+    struct luminkit_cmd_reply_v1 creply;
+
+    fake_reset();
+    memset(&W, 0, sizeof(W));
+    luminkit_core_reset_for_test();
+    luminkit_host_set_target_adapter(0);
+
+    native_adapter = *luminkit_target_get();
+    native_adapter.info.widget_backend = LUMINKIT_BACKEND_NATIVE;
+    native_adapter.info.screen_width = 212u;
+    native_adapter.info.screen_height = 520u;
+    native_adapter.info.widget_deck_width = 196u;
+    native_adapter.info.widget_default_radius = 28u;
+    native_adapter.ops.widget_attach = mock_widget_attach;
+    native_adapter.ops.widget_refresh = mock_widget_refresh;
+    native_adapter.ops.widget_detach = mock_widget_detach;
+    native_adapter.ops.widget_canvas_sync = mock_widget_canvas_sync;
+    luminkit_host_set_target_adapter(&native_adapter);
+
+    assert(luminkit_core_activate(&ctx, luminkit_target_get()) == LUMINKIT_OK);
+    assert(luminkit_bus_start(&ctx) == LUMINKIT_OK);
+    assert(luminkit_client_discover(&ctx, &client) == LUMINKIT_OK);
+
+    /* Metrics query via client & via bus cmd op 19 */
+    memset(&metrics, 0, sizeof(metrics));
+    metrics.struct_size = sizeof(metrics);
+    assert(luminkit_widget_query_metrics(&client, &metrics) == LUMINKIT_OK);
+    assert(metrics.screen_width == 212u && metrics.deck_width == 196u &&
+           metrics.max_nodes_per_widget == LUMINKIT_WIDGET_MAX_NODES &&
+           metrics.node_pool_free == LUMINKIT_WIDGET_NODE_POOL_MAX);
+
+    /* Inline canvas registration via desc.payload */
+    luminkit_canvas_init(&canvas, nodes, LUMINKIT_WCOORD_AUTO, 148);
+    (void)luminkit_canvas_add_label(&canvas, -1, 10u, "Init", 0x00FFFFFFu, 0u, 1u);
+    (void)luminkit_canvas_add_bar(&canvas, -1, 20u, LUMINKIT_WCOORD_AUTO, 14, 0, 100, 35, 0x00222222u, 0x0018B87Au, 7u);
+    (void)luminkit_canvas_add_button(&canvas, -1, 30u, "Go", 80, 36, 0x00277AF7u, 0x00FFFFFFu, 0u, 16u, 10u);
+
+    memset(&desc, 0, sizeof(desc));
+    desc.struct_size = sizeof(desc);
+    desc.owner_id = "mod_canvas";
+    desc.widget_key = "c1";
+    desc.title = "Custom1";
+    desc.size_class = LUMINKIT_WIDGET_SIZE_MEDIUM;
+    desc.layout_kind = LUMINKIT_WIDGET_LAYOUT_CUSTOM;
+    desc.flags = LUMINKIT_WIDGET_FLAG_INTERACTIVE;
+    desc.payload = &canvas;
+    desc.payload_len = (uint32_t)sizeof(canvas);
+    desc.on_action = on_test_widget_action;
+    desc.user_data = &client;
+    wid1 = luminkit_widget_register(&client, &desc);
+    assert(wid1 > 0);
+    assert(luminkit_widget_query_metrics(&client, &metrics) == LUMINKIT_OK);
+    assert(metrics.node_pool_free == LUMINKIT_WIDGET_NODE_POOL_MAX - 3u);
+
+    /* Second widget using widget_set_canvas() */
+    desc.widget_key = "c2";
+    desc.payload = "plain";
+    desc.payload_len = 5u;
+    wid2 = luminkit_widget_register(&client, &desc);
+    assert(wid2 > 0);
+    assert(luminkit_widget_set_canvas(&client, wid2, &canvas) == LUMINKIT_OK);
+    assert(W.canvas_sync_struct_calls == 1);
+    assert(luminkit_widget_query_metrics(&client, &metrics) == LUMINKIT_OK);
+    assert(metrics.node_pool_free == LUMINKIT_WIDGET_NODE_POOL_MAX - 6u);
+
+    /* Targeted patch */
+    luminkit_patch_init(&patch, pnodes);
+    (void)luminkit_patch_add_text(&patch, 10u, "Patched");
+    (void)luminkit_patch_add_bar(&patch, 20u, 85);
+    (void)luminkit_patch_add_hidden(&patch, 30u, 1u);
+    assert(luminkit_widget_patch_nodes(&client, wid1, &patch) == LUMINKIT_OK);
+    assert(W.canvas_sync_visual_calls == 1);
+
+    stored_c = luminkit_core_widget_get_canvas(wid1, &stored_n, &stored_cnt);
+    assert(stored_c != 0 && stored_cnt == 3u && stored_n != 0);
+    assert(strcmp(stored_n[0].text, "Patched") == 0);
+    assert(stored_n[1].value_cur == 85);
+    assert((stored_n[2].flags & LUMINKIT_WNODE_FLAG_HIDDEN) != 0u);
+
+    /* Custom per-node action code passes straight through dispatch */
+    assert(luminkit_core_dispatch_widget_action(wid1, 10u) == LUMINKIT_OK);
+    assert(W.last_action_code == 10u);
+
+    /* Validation rejections: bad parent cycle / non-BOX parent / unknown node_id */
+    {
+        struct luminkit_widget_node_v1 bad_nodes[2];
+        struct luminkit_widget_canvas_v1 bad_c;
+        luminkit_canvas_init(&bad_c, bad_nodes, 200, 100);
+        (void)luminkit_canvas_add_label(&bad_c, -1, 1u, "not_a_box", 0u, 0u, 0u);
+        (void)luminkit_canvas_add_label(&bad_c, 0, 2u, "bad_parent", 0u, 0u, 0u);
+        assert(luminkit_widget_set_canvas(&client, wid1, &bad_c) == LUMINKIT_ERR_ARGUMENT);
+
+        luminkit_patch_init(&patch, pnodes);
+        (void)luminkit_patch_add_text(&patch, 999u, "missing");
+        assert(luminkit_widget_patch_nodes(&client, wid1, &patch) == LUMINKIT_ERR_NOTFOUND);
+    }
+
+    /* Bus LUMINKIT_CMD_WIDGET_PATCH_NODES op 18 & pool compaction on unregister(wid1) */
+    luminkit_patch_init(&patch, pnodes);
+    (void)luminkit_patch_add_bar(&patch, 20u, 95);
+    memset(&creply, 0, sizeof(creply));
+    creply.struct_size = sizeof(creply);
+    memset(&cmsg, 0, sizeof(cmsg));
+    cmsg.magic = LUMINKIT_MAGIC_CMD;
+    cmsg.struct_size = sizeof(cmsg);
+    cmsg.abi_major = LUMINKIT_ABI_MAJOR;
+    cmsg.abi_minor = LUMINKIT_ABI_MINOR;
+    cmsg.op = LUMINKIT_CMD_WIDGET_PATCH_NODES;
+    cmsg.handle_id = wid2;
+    cmsg.in_data = &patch;
+    cmsg.reply = &creply;
+    assert(ctx.bus->publish(&ctx, LUMINKIT_BUS_TOPIC_CMD, &cmsg, sizeof(cmsg)) >= 1);
+    assert(creply.result == LUMINKIT_OK);
+
+    assert(luminkit_widget_unregister(&client, wid1) == LUMINKIT_OK);
+    assert(luminkit_widget_query_metrics(&client, &metrics) == LUMINKIT_OK);
+    assert(metrics.node_pool_free == LUMINKIT_WIDGET_NODE_POOL_MAX - 3u);
+    /* Verify wid2 survived pool compaction with bar=95 */
+    stored_c = luminkit_core_widget_get_canvas(wid2, &stored_n, &stored_cnt);
+    assert(stored_c != 0 && stored_cnt == 3u && stored_n[1].value_cur == 95);
+
+    assert(luminkit_unregister_owner(&client, "mod_canvas") == 1);
+    assert(luminkit_widget_query_metrics(&client, &metrics) == LUMINKIT_OK);
+    assert(metrics.node_pool_free == LUMINKIT_WIDGET_NODE_POOL_MAX);
+
+    luminkit_bus_stop(&ctx);
+    assert(luminkit_core_deactivate(&ctx) == LUMINKIT_OK);
+    luminkit_host_set_target_adapter(0);
+}
+
 int main(void)
 {
     test_lifecycle_and_target_guard();
@@ -1304,6 +1528,8 @@ int main(void)
     test_manager_ui_kv_and_status_record();
     test_native_quick_tile_and_open_page();
     test_native_widget_dispatch();
+    test_widget_layout_solver();
+    test_widget_canvas_api_and_patch();
     printf("PASS: all LuminKit host tests passed\n");
     return 0;
 }

@@ -52,6 +52,10 @@ static const struct luminkit_target_adapter s_q66_211_adapter = {
         LUMINKIT_BACKEND_NATIVE,      /* quick_tile: native q66 Control Center backend */
         LUMINKIT_BACKEND_UNSUPPORTED, /* quickapp: pending Canopus ADR-CAN-014 q66 */
         {0u, 0u, 0u},
+        212u,
+        520u,
+        196u,
+        28u,
     },
     {
         0, /* on_prepare */
@@ -60,6 +64,7 @@ static const struct luminkit_target_adapter s_q66_211_adapter = {
         q66_widget_attach,
         q66_widget_refresh,
         q66_widget_detach,
+        q66_widget_canvas_sync,
         luminkit_target_baseline_notify_dispatch,
         luminkit_stub_notify_revoke,
         luminkit_stub_island_attach,

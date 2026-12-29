@@ -25,6 +25,7 @@
 #include "canopus_target_config.h"
 #include "luminkit_core.h"
 #include "luminkit_target.h"
+#include "luminkit_widget_layout.h"
 
 #define P67_043_CC_ROOT_PTR_ADDR       UINT32_C(0x2010FE50)
 #define P67_043_CC_EDIT_MODE_ADDR      UINT32_C(0x2010FE6C)
@@ -54,9 +55,13 @@
 #define P67_STYLE_BG_OPA       UINT32_C(29)
 #define P67_STYLE_CLIP_CORNER  FW_UI_STYLE_CLIP_CORNER /* 45 */
 #define P67_STYLE_BORDER_WIDTH UINT32_C(48)
+#define P67_STYLE_BORDER_COLOR UINT32_C(49)
+#define P67_STYLE_BORDER_OPA   UINT32_C(50)
 #define P67_STYLE_TEXT_COLOR   UINT32_C(76)
+#define P67_STYLE_TEXT_OPA     UINT32_C(89)
 #define P67_STYLE_TEXT_ALIGN   UINT32_C(94)
 #define P67_STYLE_OPA          FW_UI_STYLE_OPA /* 95 */
+#define P67_LV_PART_INDICATOR  UINT32_C(0x20000)
 
 #define P67_TEXT_ALIGN_CENTER  UINT32_C(2)
 
@@ -122,6 +127,8 @@ struct p67_widget_entry {
     void *title_obj;
     void *sub_obj;
     void *val_obj;
+    void *node_objs[LUMINKIT_WIDGET_MAX_NODES];
+    void *node_sub_objs[LUMINKIT_WIDGET_MAX_NODES];
 };
 
 static struct {
@@ -134,10 +141,15 @@ static struct {
     struct p67_widget_entry widgets[LUMINKIT_MAX_WIDGETS];
 } s_p67_w;
 
-static void p67_style_set(void *obj, uint32_t prop, uint32_t val)
+static void p67_style_set_sel(void *obj, uint32_t prop, uint32_t val, uint32_t sel)
 {
     ((void (*)(void *, uint32_t, uint32_t, uint32_t))(uintptr_t)
-         FW_LV_OBJECT_SET_LOCAL_STYLE_PROP)(obj, prop, val, 0u);
+         FW_LV_OBJECT_SET_LOCAL_STYLE_PROP)(obj, prop, val, sel);
+}
+
+static void p67_style_set(void *obj, uint32_t prop, uint32_t val)
+{
+    p67_style_set_sel(obj, prop, val, 0u);
 }
 
 static void p67_set_size(void *obj, int32_t w, int32_t h)
@@ -557,6 +569,7 @@ static int32_t p67_widget_card_height(uint32_t size_class)
 static void p67_widget_clear_refs(void)
 {
     uint32_t i;
+    uint32_t j;
     s_p67_w.lk_deck = 0;
     s_p67_w.mounted_list = 0;
     s_p67_w.last_hidden = 0u;
@@ -567,12 +580,157 @@ static void p67_widget_clear_refs(void)
         s_p67_w.widgets[i].title_obj = 0;
         s_p67_w.widgets[i].sub_obj = 0;
         s_p67_w.widgets[i].val_obj = 0;
+        for (j = 0u; j < LUMINKIT_WIDGET_MAX_NODES; j++) {
+            s_p67_w.widgets[i].node_objs[j] = 0;
+            s_p67_w.widgets[i].node_sub_objs[j] = 0;
+        }
+    }
+}
+
+static uintptr_t p67_font_style_ptr(uint8_t font_size)
+{
+    switch (font_size) {
+    case LUMINKIT_WFONT_LARGE:  return (uintptr_t)FW_STYLE_MISANS_DEMIBOLD_32;
+    case LUMINKIT_WFONT_MEDIUM: return (uintptr_t)FW_STYLE_MISANS_MEDIUM_28;
+    default:                    return (uintptr_t)FW_STYLE_MISANS_MEDIUM_24;
+    }
+}
+
+static uint32_t p67_text_align_val(uint8_t text_align)
+{
+    switch (text_align) {
+    case LUMINKIT_WTALIGN_CENTER: return 2u;
+    case LUMINKIT_WTALIGN_RIGHT:  return 3u;
+    default:                      return P67_TEXT_ALIGN_LEFT;
+    }
+}
+
+static void p67_apply_node_visual(void *obj,
+                                  void *sub_obj,
+                                  int32_t nw,
+                                  int32_t nh,
+                                  const struct luminkit_widget_node_v1 *n)
+{
+    uint32_t n_opa;
+    if (obj == 0 || n == 0) return;
+
+    if ((n->flags & LUMINKIT_WNODE_FLAG_HIDDEN) != 0u) {
+        p67_add_flag(obj, P67_LV_FLAG_HIDDEN);
+    } else {
+        p67_clear_flag(obj, P67_LV_FLAG_HIDDEN);
+    }
+
+    n_opa = (n->opa == 0u) ? 255u : (uint32_t)n->opa;
+    p67_style_set(obj, P67_STYLE_OPA, n_opa);
+
+    if (n->border_width > 0u) {
+        p67_style_set(obj, P67_STYLE_BORDER_WIDTH, n->border_width);
+        p67_style_set(obj, P67_STYLE_BORDER_COLOR, n->border_color);
+        p67_style_set(obj, P67_STYLE_BORDER_OPA, n->border_opa > 0u ? n->border_opa : 255u);
+    } else {
+        p67_style_set(obj, P67_STYLE_BORDER_WIDTH, 0u);
+    }
+
+    switch (n->type) {
+    case LUMINKIT_WNODE_BOX:
+        p67_style_set(obj, P67_STYLE_BG_COLOR, n->bg_color);
+        p67_style_set(obj, P67_STYLE_BG_OPA, n->bg_opa);
+        p67_style_set(obj, P67_STYLE_RADIUS, n->radius);
+        break;
+    case LUMINKIT_WNODE_LABEL:
+        ((void (*)(void *, const char *))(uintptr_t)FW_LVX_LABEL_SET_TEXT)(obj, n->text);
+        p67_style_set(obj, P67_STYLE_TEXT_COLOR, n->fg_color);
+        p67_style_set(obj, P67_STYLE_TEXT_OPA, n->fg_opa > 0u ? n->fg_opa : 255u);
+        p67_style_set(obj, P67_STYLE_TEXT_ALIGN, p67_text_align_val(n->text_align));
+        if (n->bg_opa > 0u) {
+            p67_style_set(obj, P67_STYLE_BG_COLOR, n->bg_color);
+            p67_style_set(obj, P67_STYLE_BG_OPA, n->bg_opa);
+            p67_style_set(obj, P67_STYLE_RADIUS, n->radius);
+        }
+        break;
+    case LUMINKIT_WNODE_IMAGE:
+        if (n->text[0] != '\0') {
+            ((void (*)(void *, const void *))(uintptr_t)FW_LVX_IMAGE_SET_SRC)(obj, n->text);
+        }
+        if (n->scale_x > 0u || n->scale_y > 0u) {
+            int32_t sx = (n->scale_x > 0u) ? (int32_t)n->scale_x : 256;
+            int32_t sy = (n->scale_y > 0u) ? (int32_t)n->scale_y : 256;
+            ((void (*)(void *, int32_t, int32_t))(uintptr_t)FW_UI_IMAGE_SCALE)(obj, sx, sy);
+        }
+        break;
+    case LUMINKIT_WNODE_BAR: {
+        int32_t bmin = n->value_min;
+        int32_t bmax = (n->value_max == bmin && bmin == 0) ? 100 : n->value_max;
+        int32_t span = bmax - bmin;
+        int32_t cur = n->value_cur;
+        int32_t fill_w = 0;
+        p67_style_set(obj, P67_STYLE_BG_COLOR, n->bg_color);
+        p67_style_set(obj, P67_STYLE_BG_OPA, n->bg_opa > 0u ? n->bg_opa : 255u);
+        p67_style_set(obj, P67_STYLE_RADIUS, n->radius);
+        if (sub_obj != 0) {
+            if (cur < bmin) cur = bmin;
+            if (cur > bmax) cur = bmax;
+            if (span > 0 && nw > 0) {
+                fill_w = (nw * (cur - bmin)) / span;
+            }
+            if (fill_w <= 0) {
+                p67_add_flag(sub_obj, P67_LV_FLAG_HIDDEN);
+            } else {
+                p67_clear_flag(sub_obj, P67_LV_FLAG_HIDDEN);
+                p67_set_size(sub_obj, fill_w, nh);
+            }
+            p67_style_set(sub_obj, P67_STYLE_BG_COLOR, n->fg_color);
+            p67_style_set(sub_obj, P67_STYLE_BG_OPA, n->fg_opa > 0u ? n->fg_opa : 255u);
+            p67_style_set(sub_obj, P67_STYLE_RADIUS, n->radius);
+        }
+        break;
+    }
+    case LUMINKIT_WNODE_BUTTON:
+        p67_style_set(obj, P67_STYLE_BG_COLOR, n->bg_color);
+        p67_style_set(obj, P67_STYLE_BG_OPA, n->bg_opa > 0u ? n->bg_opa : 255u);
+        p67_style_set(obj, P67_STYLE_RADIUS, n->radius);
+        if (sub_obj != 0) {
+            ((void (*)(void *, const char *))(uintptr_t)FW_LVX_LABEL_SET_TEXT)(
+                sub_obj, n->text);
+            p67_style_set(sub_obj, P67_STYLE_TEXT_COLOR, n->fg_color);
+            p67_style_set(sub_obj, P67_STYLE_TEXT_OPA, n->fg_opa > 0u ? n->fg_opa : 255u);
+            p67_style_set(sub_obj, P67_STYLE_TEXT_ALIGN, p67_text_align_val(n->text_align));
+        }
+        break;
+    default:
+        break;
     }
 }
 
 static void p67_widget_apply_visual(struct p67_widget_entry *e)
 {
+    const struct luminkit_widget_canvas_v1 *canvas;
+    const struct luminkit_widget_node_v1 *nodes = 0;
+    uint32_t ncount = 0u;
+
     if (e == 0 || !e->used || e->card_obj == 0) return;
+
+    canvas = luminkit_core_widget_get_canvas(e->widget_id, &nodes, &ncount);
+    if (canvas != 0) {
+        struct luminkit_resolved_canvas resolved;
+        uint32_t j;
+        luminkit_widget_layout_solve(canvas, nodes, ncount, 326,
+                                     p67_widget_card_height(e->size_class), &resolved);
+        for (j = 0u; j < ncount && j < LUMINKIT_WIDGET_MAX_NODES; j++) {
+            void *nobj = e->node_objs[j];
+            if (nobj == 0) continue;
+            if (nodes[j].type == LUMINKIT_WNODE_LABEL) {
+                p67_set_size(nobj, resolved.nodes[j].w, (int32_t)P67_LV_SIZE_CONTENT);
+            } else {
+                p67_set_size(nobj, resolved.nodes[j].w, resolved.nodes[j].h);
+            }
+            p67_align(nobj, P67_LV_ALIGN_TOP_LEFT, resolved.nodes[j].x, resolved.nodes[j].y);
+            p67_apply_node_visual(nobj, e->node_sub_objs[j],
+                                  resolved.nodes[j].w, resolved.nodes[j].h, &nodes[j]);
+        }
+        ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(e->card_obj);
+        return;
+    }
 
     if (e->accent_obj != 0) {
         p67_style_set(e->accent_obj, P67_STYLE_BG_COLOR,
@@ -619,21 +777,44 @@ static void p67_on_widget_event(void *event)
 {
     uint32_t code;
     void *ud;
+    uint32_t packed;
+    uint32_t slot_idx;
+    uint32_t tag;
     int32_t widget_id;
+    uint32_t action_code;
 
     if (!s_p67_w.active || event == 0) return;
     code = ((uint32_t (*)(void *))(uintptr_t)FW_LVX_EVENT_GET_CODE)(event);
     ud = ((void *(*)(void *))(uintptr_t)FW_LVX_EVENT_GET_USER_DATA)(event);
-    widget_id = (int32_t)(intptr_t)ud;
+    packed = (uint32_t)(uintptr_t)ud;
+    slot_idx = (packed >> 8) - 1u;
+    tag = packed & 0xFFu;
+    if (slot_idx >= LUMINKIT_MAX_WIDGETS || !s_p67_w.widgets[slot_idx].used) return;
+    widget_id = s_p67_w.widgets[slot_idx].widget_id;
     if (widget_id <= 0) return;
 
-    if (code == P67_LV_EVT_SHORT_CLICKED) {
-        (void)luminkit_core_dispatch_widget_action(widget_id, LUMINKIT_WIDGET_ACTION_CLICK);
-        p67_widget_sync_visuals_now();
-    } else if (code == P67_LV_EVT_LONG_PRESSED) {
-        (void)luminkit_core_dispatch_widget_action(widget_id, LUMINKIT_WIDGET_ACTION_LONG_PRESS);
-        p67_widget_sync_visuals_now();
+    if (code != P67_LV_EVT_SHORT_CLICKED && code != P67_LV_EVT_LONG_PRESSED) return;
+
+    action_code = (code == P67_LV_EVT_LONG_PRESSED)
+        ? LUMINKIT_WIDGET_ACTION_LONG_PRESS
+        : LUMINKIT_WIDGET_ACTION_CLICK;
+
+    if (tag > 0u) {
+        const struct luminkit_widget_node_v1 *nodes = 0;
+        uint32_t ncount = 0u;
+        uint32_t node_idx = tag - 1u;
+        if (luminkit_core_widget_get_canvas(widget_id, &nodes, &ncount) != 0 &&
+            node_idx < ncount) {
+            if (code == P67_LV_EVT_LONG_PRESSED && nodes[node_idx].long_press_action != 0u) {
+                action_code = nodes[node_idx].long_press_action;
+            } else if (code == P67_LV_EVT_SHORT_CLICKED && nodes[node_idx].click_action != 0u) {
+                action_code = nodes[node_idx].click_action;
+            }
+        }
     }
+
+    (void)luminkit_core_dispatch_widget_action(widget_id, action_code);
+    p67_widget_sync_visuals_now();
 }
 
 static uint32_t p67_count_widgets(void)
@@ -659,11 +840,135 @@ static void p67_unmount_deck_if_alive(void *current_list)
     }
 }
 
+static void p67_mount_custom_nodes(uint32_t slot_idx,
+                                   struct p67_widget_entry *e,
+                                   void *card,
+                                   const struct luminkit_widget_canvas_v1 *canvas,
+                                   const struct luminkit_widget_node_v1 *nodes,
+                                   uint32_t ncount,
+                                   const struct luminkit_resolved_canvas *resolved)
+{
+    uint32_t j;
+    for (j = 0u; j < ncount && j < LUMINKIT_WIDGET_MAX_NODES; j++) {
+        const struct luminkit_widget_node_v1 *n = &nodes[j];
+        void *parent = (n->parent_index >= 0 && (uint32_t)n->parent_index < j &&
+                        e->node_objs[n->parent_index] != 0)
+            ? e->node_objs[n->parent_index]
+            : card;
+        void *nobj = 0;
+        void *sub = 0;
+
+        switch (n->type) {
+        case LUMINKIT_WNODE_BOX:
+            nobj = ((void *(*)(void *))(uintptr_t)FW_LVX_CONTENT_CREATE)(parent);
+            if (nobj != 0) {
+                p67_clear_flag(nobj, P67_LV_FLAG_SCROLLABLE);
+                p67_clear_flag(nobj, P67_LV_FLAG_CLICKABLE);
+                p67_style_set(nobj, P67_STYLE_CLIP_CORNER,
+                              (n->flags & LUMINKIT_WNODE_FLAG_CLIP_CORNER) ? 1u : 0u);
+                p67_style_set(nobj, P67_STYLE_PAD_TOP, 0u);
+                p67_style_set(nobj, P67_STYLE_PAD_BOTTOM, 0u);
+                p67_style_set(nobj, P67_STYLE_PAD_LEFT, 0u);
+                p67_style_set(nobj, P67_STYLE_PAD_RIGHT, 0u);
+            }
+            break;
+        case LUMINKIT_WNODE_LABEL:
+            nobj = ((void *(*)(void *))(uintptr_t)FW_LVX_LABEL_CREATE)(parent);
+            if (nobj != 0) {
+                ((void (*)(void *, const void *, uint32_t, uint32_t))(uintptr_t)
+                     FW_LVX_STYLE_APPLY)(nobj,
+                                         (const void *)p67_font_style_ptr(n->font_size),
+                                         255u, 0u);
+            }
+            break;
+        case LUMINKIT_WNODE_IMAGE:
+            nobj = ((void *(*)(void *, const void *))(uintptr_t)FW_LVX_IMAGE_CREATE)(parent, 0);
+            break;
+        case LUMINKIT_WNODE_BAR:
+            nobj = p67_box_create(parent);
+            if (nobj != 0) {
+                p67_clear_flag(nobj, P67_LV_FLAG_SCROLLABLE);
+                p67_clear_flag(nobj, P67_LV_FLAG_CLICKABLE);
+                p67_style_set(nobj, P67_STYLE_CLIP_CORNER, 1u);
+                p67_style_set(nobj, P67_STYLE_PAD_TOP, 0u);
+                p67_style_set(nobj, P67_STYLE_PAD_BOTTOM, 0u);
+                p67_style_set(nobj, P67_STYLE_PAD_LEFT, 0u);
+                p67_style_set(nobj, P67_STYLE_PAD_RIGHT, 0u);
+                sub = p67_box_create(nobj);
+                if (sub != 0) {
+                    p67_clear_flag(sub, P67_LV_FLAG_SCROLLABLE);
+                    p67_clear_flag(sub, P67_LV_FLAG_CLICKABLE);
+                    p67_style_set(sub, P67_STYLE_BORDER_WIDTH, 0u);
+                    p67_align(sub, P67_LV_ALIGN_TOP_LEFT, 0, 0);
+                }
+            }
+            break;
+        case LUMINKIT_WNODE_BUTTON:
+            nobj = ((void *(*)(void *))(uintptr_t)FW_LVX_CONTENT_CREATE)(parent);
+            if (nobj != 0) {
+                p67_clear_flag(nobj, P67_LV_FLAG_SCROLLABLE);
+                p67_set_size(nobj, resolved->nodes[j].w, resolved->nodes[j].h);
+                p67_style_set(nobj, P67_STYLE_CLIP_CORNER, 1u);
+                p67_style_set(nobj, P67_STYLE_PAD_TOP, 0u);
+                p67_style_set(nobj, P67_STYLE_PAD_BOTTOM, 0u);
+                p67_style_set(nobj, P67_STYLE_PAD_LEFT, 0u);
+                p67_style_set(nobj, P67_STYLE_PAD_RIGHT, 0u);
+                sub = ((void *(*)(void *))(uintptr_t)FW_LVX_LABEL_CREATE)(nobj);
+                if (sub != 0) {
+                    ((void (*)(void *, const void *, uint32_t, uint32_t))(uintptr_t)
+                         FW_LVX_STYLE_APPLY)(sub,
+                                             (const void *)p67_font_style_ptr(n->font_size),
+                                             255u, 0u);
+                    p67_clear_flag(sub, P67_LV_FLAG_CLICKABLE);
+                    p67_set_size(sub, resolved->nodes[j].w, (int32_t)P67_LV_SIZE_CONTENT);
+                    p67_align(sub, P67_LV_ALIGN_CENTER, 0, 0);
+                }
+            }
+            break;
+        default:
+            break;
+        }
+
+        if (nobj == 0) continue;
+
+        if (n->type == LUMINKIT_WNODE_LABEL) {
+            p67_set_size(nobj, resolved->nodes[j].w, (int32_t)P67_LV_SIZE_CONTENT);
+        } else {
+            p67_set_size(nobj, resolved->nodes[j].w, resolved->nodes[j].h);
+        }
+        p67_align(nobj, P67_LV_ALIGN_TOP_LEFT, resolved->nodes[j].x, resolved->nodes[j].y);
+
+        if (n->type == LUMINKIT_WNODE_BUTTON ||
+            (n->flags & LUMINKIT_WNODE_FLAG_CLICKABLE) != 0u) {
+            void *ud = (void *)(uintptr_t)(((slot_idx + 1u) << 8) | ((j + 1u) & 0xFFu));
+            p67_add_flag(nobj, P67_LV_FLAG_CLICKABLE);
+            p67_add_event(nobj, p67_on_widget_event, P67_LV_EVT_SHORT_CLICKED, ud);
+            p67_add_event(nobj, p67_on_widget_event, P67_LV_EVT_LONG_PRESSED, ud);
+        }
+
+        e->node_objs[j] = nobj;
+        e->node_sub_objs[j] = sub;
+        p67_apply_node_visual(nobj, sub, resolved->nodes[j].w, resolved->nodes[j].h, n);
+    }
+    (void)canvas;
+}
+
 static void p67_mount_deck(void *widget_list)
 {
     uint32_t count;
     uint32_t i;
-    int32_t y_off = 0;
+    uint32_t slot_map[LUMINKIT_MAX_WIDGETS];
+    int32_t card_w[LUMINKIT_MAX_WIDGETS];
+    int32_t card_h[LUMINKIT_MAX_WIDGETS];
+    uint8_t inline_flags[LUMINKIT_MAX_WIDGETS];
+    uint8_t margins[LUMINKIT_MAX_WIDGETS];
+    int32_t pack_x[LUMINKIT_MAX_WIDGETS];
+    int32_t pack_y[LUMINKIT_MAX_WIDGETS];
+    struct luminkit_resolved_canvas resolved_list[LUMINKIT_MAX_WIDGETS];
+    const struct luminkit_widget_canvas_v1 *canvases[LUMINKIT_MAX_WIDGETS];
+    const struct luminkit_widget_node_v1 *node_ptrs[LUMINKIT_MAX_WIDGETS];
+    uint32_t node_cnts[LUMINKIT_MAX_WIDGETS];
+    uint32_t active_n = 0u;
     int32_t total_h = 0;
     void *deck;
     void *sentinel;
@@ -674,10 +979,35 @@ static void p67_mount_deck(void *widget_list)
     }
 
     for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
-        if (s_p67_w.widgets[i].used) {
-            total_h += p67_widget_card_height(s_p67_w.widgets[i].size_class) + 12;
+        struct p67_widget_entry *e = &s_p67_w.widgets[i];
+        if (!e->used) continue;
+        slot_map[active_n] = i;
+        node_ptrs[active_n] = 0;
+        node_cnts[active_n] = 0u;
+        canvases[active_n] = luminkit_core_widget_get_canvas(
+            e->widget_id, &node_ptrs[active_n], &node_cnts[active_n]);
+        if (canvases[active_n] != 0) {
+            luminkit_widget_layout_solve(canvases[active_n], node_ptrs[active_n],
+                                         node_cnts[active_n], 326,
+                                         p67_widget_card_height(e->size_class),
+                                         &resolved_list[active_n]);
+            card_w[active_n] = resolved_list[active_n].card_w;
+            card_h[active_n] = resolved_list[active_n].card_h;
+            inline_flags[active_n] =
+                (canvases[active_n]->flags & LUMINKIT_WCANVAS_FLAG_INLINE) ? 1u : 0u;
+            margins[active_n] = canvases[active_n]->margin_bottom;
+        } else {
+            card_w[active_n] = 326;
+            card_h[active_n] = p67_widget_card_height(e->size_class);
+            inline_flags[active_n] = 0u;
+            margins[active_n] = 0u;
         }
+        active_n++;
     }
+    if (active_n == 0u) return;
+
+    luminkit_widget_deck_pack(card_w, card_h, inline_flags, margins, active_n,
+                              326, 12, pack_x, pack_y, &total_h);
     if (total_h <= 0) return;
 
     deck = p67_box_create(widget_list);
@@ -705,59 +1035,85 @@ static void p67_mount_deck(void *widget_list)
     s_p67_w.lk_deck = deck;
     s_p67_w.mounted_list = widget_list;
 
-    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
-        struct p67_widget_entry *e = &s_p67_w.widgets[i];
-        int32_t card_h;
+    for (i = 0u; i < active_n; i++) {
+        uint32_t slot_idx = slot_map[i];
+        struct p67_widget_entry *e = &s_p67_w.widgets[slot_idx];
+        int32_t cw = card_w[i];
+        int32_t ch = card_h[i];
         int32_t text_x;
         int32_t text_w;
         void *card;
         void *accent;
         void *lbl;
+        void *card_ud = (void *)(uintptr_t)((slot_idx + 1u) << 8);
 
-        if (!e->used) continue;
-
-        card_h = p67_widget_card_height(e->size_class);
-        card = p67_box_create(deck);
+        card = ((canvases[i] != 0)
+                    ? ((void *(*)(void *))(uintptr_t)FW_LVX_CONTENT_CREATE)(deck)
+                    : p67_box_create(deck));
         if (card == 0) continue;
 
         p67_clear_flag(card, P67_LV_FLAG_SCROLLABLE);
-        p67_set_size(card, 326, card_h);
-        p67_align(card, P67_LV_ALIGN_TOP_LEFT, 0, y_off);
+        p67_set_size(card, cw, ch);
+        p67_align(card, P67_LV_ALIGN_TOP_LEFT, pack_x[i], pack_y[i]);
+        p67_style_set(card, P67_STYLE_PAD_TOP, 0u);
+        p67_style_set(card, P67_STYLE_PAD_BOTTOM, 0u);
+        p67_style_set(card, P67_STYLE_PAD_LEFT, 0u);
+        p67_style_set(card, P67_STYLE_PAD_RIGHT, 0u);
+
+        if ((canvases[i] == 0) &&
+            ((e->flags & LUMINKIT_WIDGET_FLAG_INTERACTIVE) != 0u || e->has_action != 0u)) {
+            p67_add_flag(card, P67_LV_FLAG_CLICKABLE);
+            p67_add_event(card, p67_on_widget_event, P67_LV_EVT_SHORT_CLICKED, card_ud);
+            p67_add_event(card, p67_on_widget_event, P67_LV_EVT_LONG_PRESSED, card_ud);
+        } else if (canvases[i] != 0) {
+            p67_clear_flag(card, P67_LV_FLAG_CLICKABLE);
+        }
+
+        e->card_obj = card;
+        e->accent_obj = 0;
+        e->img_obj = 0;
+        e->title_obj = 0;
+        e->sub_obj = 0;
+        e->val_obj = 0;
+
+        if (canvases[i] != 0) {
+            const struct luminkit_widget_canvas_v1 *cv = canvases[i];
+            p67_style_set(card, P67_STYLE_BG_COLOR, cv->bg_color);
+            p67_style_set(card, P67_STYLE_BG_OPA, cv->bg_opa);
+            p67_style_set(card, P67_STYLE_RADIUS, cv->radius);
+            p67_style_set(card, P67_STYLE_CLIP_CORNER,
+                          (cv->flags & LUMINKIT_WCANVAS_FLAG_NO_CLIP) ? 0u : 1u);
+            if (cv->border_width > 0u) {
+                p67_style_set(card, P67_STYLE_BORDER_WIDTH, cv->border_width);
+                p67_style_set(card, P67_STYLE_BORDER_COLOR, cv->border_color);
+                p67_style_set(card, P67_STYLE_BORDER_OPA,
+                              cv->border_opa > 0u ? cv->border_opa : 255u);
+            } else {
+                p67_style_set(card, P67_STYLE_BORDER_WIDTH, 0u);
+            }
+            p67_mount_custom_nodes(slot_idx, e, card, cv, node_ptrs[i], node_cnts[i],
+                                   &resolved_list[i]);
+            continue;
+        }
+
         p67_style_set(card, P67_STYLE_BG_COLOR, P67_COLOR_WIDGET_BG);
         p67_style_set(card, P67_STYLE_BG_OPA, 255u);
         p67_style_set(card, P67_STYLE_RADIUS,
                       e->size_class == LUMINKIT_WIDGET_SIZE_COMPACT ? 32u : 36u);
         p67_style_set(card, P67_STYLE_CLIP_CORNER, 1u);
         p67_style_set(card, P67_STYLE_BORDER_WIDTH, 0u);
-        p67_style_set(card, P67_STYLE_PAD_TOP, 0u);
-        p67_style_set(card, P67_STYLE_PAD_BOTTOM, 0u);
-        p67_style_set(card, P67_STYLE_PAD_LEFT, 0u);
-        p67_style_set(card, P67_STYLE_PAD_RIGHT, 0u);
-
-        if ((e->flags & LUMINKIT_WIDGET_FLAG_INTERACTIVE) != 0u || e->has_action != 0u) {
-            p67_add_flag(card, P67_LV_FLAG_CLICKABLE);
-            p67_add_event(card, p67_on_widget_event, P67_LV_EVT_SHORT_CLICKED,
-                          (void *)(intptr_t)e->widget_id);
-            p67_add_event(card, p67_on_widget_event, P67_LV_EVT_LONG_PRESSED,
-                          (void *)(intptr_t)e->widget_id);
-        }
 
         accent = p67_box_create(card);
         if (accent != 0) {
             p67_clear_flag(accent, P67_LV_FLAG_SCROLLABLE);
-            p67_set_size(accent, 6, card_h - 32);
+            p67_set_size(accent, 6, ch - 32);
             p67_align(accent, P67_LV_ALIGN_TOP_LEFT, 14, 16);
             p67_style_set(accent, P67_STYLE_RADIUS, 3u);
             p67_style_set(accent, P67_STYLE_BG_OPA, 255u);
             p67_style_set(accent, P67_STYLE_BORDER_WIDTH, 0u);
         }
 
-        e->card_obj = card;
         e->accent_obj = accent;
-        e->img_obj = 0;
-        e->title_obj = 0;
-        e->sub_obj = 0;
-        e->val_obj = 0;
         e->has_icon = (e->icon_path[0] != '\0') ? 1u : 0u;
 
         text_x = 30;
@@ -822,7 +1178,6 @@ static void p67_mount_deck(void *widget_list)
         }
 
         p67_widget_apply_visual(e);
-        y_off += card_h + 12;
     }
 
     ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(widget_list);
@@ -967,6 +1322,27 @@ static int32_t p67_043_widget_detach(const struct canopus_context_v1 *ctx,
         if (s_p67_w.widgets[i].used && s_p67_w.widgets[i].widget_id == widget_id) {
             canopus_memset(&s_p67_w.widgets[i], 0, sizeof(s_p67_w.widgets[i]));
             s_p67_w.struct_dirty = 1u;
+            return LUMINKIT_OK;
+        }
+    }
+    return LUMINKIT_ERR_NOTFOUND;
+}
+
+static int32_t p67_043_widget_canvas_sync(const struct canopus_context_v1 *ctx,
+                                          int32_t widget_id,
+                                          uint8_t structural_change)
+{
+    uint32_t i;
+    (void)ctx;
+
+    if (widget_id <= 0) return LUMINKIT_ERR_ARGUMENT;
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        if (s_p67_w.widgets[i].used && s_p67_w.widgets[i].widget_id == widget_id) {
+            if (structural_change) {
+                s_p67_w.struct_dirty = 1u;
+            } else {
+                s_p67_w.visual_dirty = 1u;
+            }
             return LUMINKIT_OK;
         }
     }
@@ -1199,6 +1575,10 @@ static const struct luminkit_target_adapter s_p67_043_adapter = {
         LUMINKIT_BACKEND_NATIVE,   /* quick_tile: native p67 Control Center backend */
         LUMINKIT_BACKEND_STUB,     /* quickapp: ADR-CAN-014 svc available on .043 */
         {0u, 0u, 0u},
+        336u,
+        480u,
+        326u,
+        36u,
     },
     {
         0, /* on_prepare */
@@ -1207,6 +1587,7 @@ static const struct luminkit_target_adapter s_p67_043_adapter = {
         p67_043_widget_attach,
         p67_043_widget_refresh,
         p67_043_widget_detach,
+        p67_043_widget_canvas_sync,
         luminkit_target_baseline_notify_dispatch,
         luminkit_stub_notify_revoke,
         luminkit_stub_island_attach,

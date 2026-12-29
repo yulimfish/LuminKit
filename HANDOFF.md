@@ -6,34 +6,28 @@
 
 ## Latest Handoff Entry
 
-- **Date**: 2026-12-29 (Wave 2 Adaptation — Native Widgets (`widget`) on `p67` & `q66`, ABI 1.2)
+- **Date**: 2026-12-29 (Wave 2B — Free-Form Declarative Widget Canvas & Node Layout Engine, ABI 1.3)
 - **Milestone**:
-  1. Implemented **native Widget (`LUMINKIT_BACKEND_NATIVE`) injection** across all three pinned targets (`p67` `3.101.043`, `q66` `4.100.211`, and `q66ys` `4.100.230`) using ONLY Canopus target-pack allowlisted symbols and exact SRAM UI pointers (`0 undefined`, zero non-allowlisted flash addresses, zero upstream Canopus changes).
-  2. Added `LUMINKIT_WIDGET_ACTION_CLICK` (`0u`) / `LUMINKIT_WIDGET_ACTION_LONG_PRESS` (`1u`) and `luminkit_core_dispatch_widget_action()` in `src/core.c` (guarded by module active flag, KV gate, slot bounds, `on_action` presence, and haptic feedback).
-  3. Extended `luminkit_demo` (`LIVE_WIDGETS metric=11 card=12`, interactive `demo_metric` live refresh `42 -> 43` + long-press Flashlight, and `demo_card` click Flashlight), host C unit tests (`test_native_widget_dispatch`), and `scripts/test-mirage.py --widget-walk`.
-  4. Verified `--widget-walk` AND `--tile-walk` end-to-end on real Mirage emulators across `043`, `211` (`--widget-walk`), and `230` (`--widget-walk` + `--tile-walk` regression), with visual inspection of all captured screenshots.
+  1. Upgraded LuminKit ABI to **v1.3** (`include/luminkit_abi.h`, `include/luminkit_client.h`, [`include/luminkit_widget_dsl.h`](include/luminkit_widget_dsl.h)), giving creators full freedom to construct custom widget cards (custom width/height in px/`%`/`AUTO`, radius, border, background, padding, inline 2-up deck packing) and arbitrarily compose child nodes via nested `BOX` containers (`ABSOLUTE` 9-point anchors, `COLUMN`, `ROW`, `GRID` 1..6 cols), 5 primitives (`BOX`, `LABEL`, `IMAGE`, `BAR`, `BUTTON`), per-node `click_action` / `long_press_action` dispatch, live `luminkit_widget_patch_nodes()` updates, and `luminkit_widget_query_metrics()`.
+  2. Implemented [`include/luminkit_widget_layout.h`](include/luminkit_widget_layout.h) and [`src/widget_layout.c`](src/widget_layout.c) + 48-node compact-on-free shared pool in `src/core.c` and bus ops `17`–`19` in `src/bus_bridge.c`.
+  3. Rendered native multi-node custom widgets using only Canopus target-pack allowlisted LVGL APIs across `p67` `3.101.043` (`326px` deck width, `FW_LVX_CONTENT_CREATE` cards/boxes/buttons + 2-layer `BOX` bars) and `q66` `4.100.211` / `4.100.230` (`196px` deck width, `FW_LV_OBJECT_*` / `FW_LV_BAR_*` / `FW_LV_LABEL_*` + `pages[1]` Tileview injection).
+  4. Extended `luminkit_demo` (`demo_custom`), host tests (`test_widget_layout_solver`, `test_widget_canvas_api_and_patch`), and `scripts/test-mirage.py --widget-walk`, passing across `043`, `211`, and `230` with visual screenshot verification.
 - **Physical Device Status**: **NOT_PROBED** across all targets (all verification below is host + Mirage emulator evidence only).
 
-### Key Changes in Wave 2 (`widget`)
-1. **Core Action Dispatch (`include/luminkit_abi.h`, `include/luminkit_core.h`, `src/core.c`, `tests/host/test_luminkit.c`)**:
-   - Defined `LUMINKIT_WIDGET_ACTION_CLICK` (`0u`) and `LUMINKIT_WIDGET_ACTION_LONG_PRESS` (`1u`).
-   - Added `luminkit_core_widget_enabled()` and `luminkit_core_dispatch_widget_action()`, invoking registered `on_action(widget_id, action_code, user_data)` callbacks on the UI thread with haptic feedback.
-2. **Track A — `p67` `3.101.043` Native Widget Deck Backend (`targets/xiaomi-band-10-pro-3.101.043/adapter.c`)**:
-   - Anchors: `s_widget_root @ 0x201100E0`, `s_widget_list @ 0x201100DC` (`336x437` vertical flex-column).
-   - Appends a full-width transparent LuminKit deck (`s_lk_deck`) to `s_widget_list` with child 0 created via allowlisted `FW_LVX_CONTENT_CREATE` (`0x5c`-byte object >= `0x4c`, `+0x48` bit 0 cleared) so stock scroll/pause `app_widget_view_set_active` (`0x0CA9CA44`) stays in-bounds and skips safely without non-allowlisted flash addresses.
-   - Renders stacked interactive `312px` cards (`COMPACT` `110px` / `MEDIUM` `140px` / `LARGE` `180px`) with left color accent strip, optional `.bin` icon, MiSans title/subtitle/value labels, and live `luminkit_widget_update()` visual sync.
-3. **Track B — `q66` `4.100.211` & `4.100.230` Native Widget Page Backend (`targets/common/q66_widget.inc`, `targets/xiaomi-band-11-4.100.211/adapter.c`, `targets/xiaomi-band-11-4.100.230/adapter.c`)**:
-   - Anchors: `s_home_tileview` SRAM slot (`0x200C61A4` on `211`, `0x200C5DFC` on `230`).
-   - Inserts a `CANOPUS_SUP_HEAP_MALLOC`-allocated `struct q66_tv_page_desc` into `tv->pages[1]` (1 swipe left from Watchface while preserving `pages[0]` Watchface and `pages[page_count - 1]` Control Center) and rotates materialized `page_obj` view slots using ONLY allowlisted heap/LVGL entry points (`CANOPUS_SUP_HEAP_MALLOC`, `CANOPUS_SUP_HEAP_FREE`, `FW_LV_OBJECT_*`, `FW_LV_LABEL_*`, `FW_LVX_STYLE_APPLY`, `FW_UI_UPDATE_LAYOUT`).
-   - Hides objects before `FW_LV_OBJECT_DELETE` and clears `page_desc` callbacks cleanly on deactivate.
-4. **Companion Demo & Mirage Harness (`demo/luminkit_demo/src/luminkit_demo.c`, `scripts/test-mirage.py`)**:
-   - Switched stub test #2 in `luminkit_demo` from `widget` to `luminkit_island_publish` (still stubbed) and added `register_live_widgets()` (`demo_metric`, `demo_card`).
-   - Added `--widget-walk` to `scripts/test-mirage.py` across `043`, `211`, and `230`.
+### Key Changes in Wave 2B (ABI 1.3)
+1. **Declarative Canvas ABI & C Creator DSL (`include/luminkit_abi.h`, `include/luminkit_client.h`, `include/luminkit_widget_dsl.h`)**:
+   - Bumped `LUMINKIT_ABI_MINOR` to `3u`, added `luminkit_widget_canvas_v1`, `luminkit_widget_node_v1` (up to `16` per widget across a shared `48`-node pool), `luminkit_widget_patch_v1`, `luminkit_widget_metrics_v1`, and `LUMINKIT_WCOORD_PCT` (using upper-16-bit mask `0x40000000` so negative offsets stay distinct).
+   - Appended `widget_set_canvas`, `widget_patch_nodes`, `widget_query_metrics` to `struct luminkit_service_v1` (`luminkit/cmd` ops `17`, `18`, `19`) and allowed inline canvas payloads in `luminkit_widget_register()` / `update()`.
+2. **Portable Layout Solver & Node Pool (`src/widget_layout.c`, `src/core.c`)**:
+   - Validates node DAG ordering (`-1 <= parent_index < idx` pointing to `BOX`), resolves `ABSOLUTE` / `COLUMN` / `ROW` / `GRID` geometry, and packs inline/full-width cards in `luminkit_widget_deck_pack()`.
+3. **Target Renderers (`targets/xiaomi-band-10-pro-3.101.043/adapter.c`, `targets/common/q66_widget.inc`, `targets/xiaomi-band-11-4.100.{211,230}/adapter.c`)**:
+   - Added display metrics (`336x480` / `deck_width = 326` on `p67`; `212x520` / `deck_width = 196` on `q66`) and per-node tap/long-press event routing (`((slot_idx + 1) << 8) | (node_idx + 1)`) + live node patching.
 
 ---
 
-## Previous Entry Summary (`quick_tile` Wave 1, ABI 1.2)
-- Added ABI 1.2 `luminkit_open_page()` + `LUMINKIT_CMD_OPEN_PAGE` (`FW_ACTIVITY_NAVIGATE`) and native Control Center Quick Tiles across `p67` `3.101.043` (`s_cc_root @ 0x2010FE50`, `s_edit_mode @ 0x2010FE6C`) and `q66` `4.100.211` / `4.100.230` (`s_ctrl_ctx @ 0x200C5C2C` / `0x200C5684`).
+## Previous Entries Summary
+- **Wave 2 (`widget`, ABI 1.2)**: Native template Widgets (`CARD`/`METRIC`/`LIST`/`CUSTOM`) and `luminkit_core_dispatch_widget_action()` on `p67` `3.101.043` (`s_widget_root @ 0x201100E0`, `s_widget_list @ 0x201100DC`) and `q66` `4.100.211` / `4.100.230` (`s_home_tileview @ 0x200C61A4` / `0x200C5DFC`).
+- **Wave 1 (`quick_tile`, ABI 1.2)**: `luminkit_open_page()` (`FW_ACTIVITY_NAVIGATE`) and native Control Center Quick Tiles across `p67` `3.101.043` (`s_cc_root @ 0x2010FE50`, `s_edit_mode @ 0x2010FE6C`) and `q66` `4.100.211` / `4.100.230` (`s_ctrl_ctx @ 0x200C5C2C` / `0x200C5684`).
 
 ---
 
@@ -42,10 +36,10 @@
 ### Core Module (`luminkit`)
 - **Manifest**: [`Canopus.toml`](Canopus.toml) — `id = "luminkit"`, `kind = "target"`, `canopus_abi = "2"`, `lifecycle = "resident-after-activation"`, NO native app registration (`flags = 0u`).
 - **Public ABI & Client SDK**:
-  - [`include/luminkit_abi.h`](include/luminkit_abi.h) — ABI v1.2 error codes, capability readiness enum, descriptors/updates for **Widgets**, **Notifications**, **Super Island**, **Control Center Quick Tiles**, `luminkit_open_page()`, direct `struct luminkit_service_v1`, and `ctx->bus` discovery/event/command envelopes.
-  - [`include/luminkit_client.h`](include/luminkit_client.h) — Header-only C client helper (`luminkit_client_discover`, `luminkit_client_bind_ready_event`, typed wrappers).
+  - [`include/luminkit_abi.h`](include/luminkit_abi.h) — ABI v1.3 error codes, capability readiness enum, descriptors/updates for **Widgets** (including free-form canvas & node patching), **Notifications**, **Super Island**, **Control Center Quick Tiles**, `luminkit_open_page()`, direct `struct luminkit_service_v1`, and `ctx->bus` discovery/event/command envelopes.
+  - [`include/luminkit_client.h`](include/luminkit_client.h) & [`include/luminkit_widget_dsl.h`](include/luminkit_widget_dsl.h) — Header-only C client helper (`luminkit_client_discover`, `luminkit_client_bind_ready_event`, typed wrappers) and ergonomic widget canvas/patch DSL.
 - **Portable Runtime & Bridges**:
-  - [`src/core.c`](src/core.c) — Generation guard, 4 bounded slot tables (`widgets[16]`, `notifs[16]`, `islands[8]`, `tiles[16]`), validation, rollback-on-backend-failure, `unregister_owner`, and 40-byte `LMK1` query record.
+  - [`src/core.c`](src/core.c) & [`src/widget_layout.c`](src/widget_layout.c) — Generation guard, 4 bounded slot tables (`widgets[16]`, `notifs[16]`, `islands[8]`, `tiles[16]`), 48-node shared canvas pool, hierarchical layout solver (`ABSOLUTE`/`COLUMN`/`ROW`/`GRID`) + 2-up deck packer, rollback-on-backend-failure, `unregister_owner`, and 40-byte `LMK1` query record.
   - [`src/config.c`](src/config.c) — Persistent per-domain capability gates via `ctx->kv`.
   - [`src/bus_bridge.c`](src/bus_bridge.c) — Non-reentrant `ctx->bus` discovery (`luminkit/discover`), command dispatch (`luminkit/cmd`), and lifecycle events (`luminkit/ready`, `luminkit/stopping`).
   - [`src/quickapp_bridge.c`](src/quickapp_bridge.c) — ADR-CAN-014 (`CANOPUS_SVC_QUICKAPP`) probe & target hook coordinator.
@@ -69,14 +63,14 @@
 
 | Check | Target / Scope | Result | Evidence |
 |---|---|---|---|
-| Host C Tests (`ASan/UBSan`, `-Werror`) | Real `module.c`, real `Canopus/runtime/ui/canopus_ui.c`, Core, Bus (16 ops), KV, QuickApp probe, FIFO notify eviction, native Quick Tile + Widget click/long-press/gate dispatch, `open_page` | **PASS** | `sh scripts/test-host.sh` |
-| ELF Cross-Compile & `canopus verify` | `p67` `3.101.043` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `64006` / `7861` resident B |
-| ELF Cross-Compile & `canopus verify` | `q66` `4.100.211` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `64614` / `7621` resident B |
-| ELF Cross-Compile & `canopus verify` | `q66ys` `4.100.230` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `64622` / `7621` resident B |
-| Package Build & `canopus package verify` | `luminkit-0.1.0.canopus` & `luminkit_demo-0.1.0.canopus` | **PASS** | 3 targets + `i18n.bin` verified |
-| **Mirage Real Emulator E2E + Widget Walk (`--widget-walk`)** | `xiaomi-band-10-pro-3.101.043` (`p67tc`) | **PASS** | `PASS 8/8`, `LIVE_WIDGETS metric=11 card=12`, `LK Metric` tap live refresh `42 -> 43` (`WIDGET_ACTION key=demo_metric code=0 count=1 rc=0`), long-press Flashlight (`code=1 open_rc=0`), `LK Card` tap Flashlight (`code=0 open_rc=0`) (`/Volumes/Yulimfish/tmp/luminkit-emu/wave2-043-widget-r2/run.json`) |
-| **Mirage Real Emulator E2E + Widget Walk (`--widget-walk`)** | `xiaomi-band-11-4.100.211` (`q66nfc`) | **PASS** | `PASS 8/8`, `LIVE_WIDGETS metric=11 card=12`, swipe left to `LuminKit` Widget Page (`pages[1]`), tap refresh `42 -> 43`, long-press Flashlight, card tap Flashlight (`/Volumes/Yulimfish/tmp/luminkit-emu/wave2-211-widget/run.json`) |
-| **Mirage Real Emulator E2E + Widget Walk (`--widget-walk`)** | `xiaomi-band-11-4.100.230` (`q66ys`) | **PASS** | `PASS 8/8`, `LIVE_WIDGETS metric=11 card=12`, swipe left to `LuminKit` Widget Page (`pages[1]`), tap refresh `42 -> 43`, long-press Flashlight, card tap Flashlight (`/Volumes/Yulimfish/tmp/luminkit-emu/wave2-230-widget/run.json`) |
+| Host C Tests (`ASan/UBSan`, `-Werror`) | Real `module.c`, real `Canopus/runtime/ui/canopus_ui.c`, Core, Bus (19 ops), KV, QuickApp probe, FIFO notify eviction, native Quick Tile + Widget action dispatch, ABI 1.3 `widget_layout` solver & canvas/patch API, `open_page` | **PASS** | `sh scripts/test-host.sh` |
+| ELF Cross-Compile & `canopus verify` | `p67` `3.101.043` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `82330` / `9851` resident B |
+| ELF Cross-Compile & `canopus verify` | `q66` `4.100.211` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `82710` / `9611` resident B |
+| ELF Cross-Compile & `canopus verify` | `q66ys` `4.100.230` (`luminkit` + `luminkit_demo`) | **PASS** | `0 undefined`, `19` / `17` sections, `82726` / `9611` resident B |
+| Package Build & `canopus package verify` | `luminkit-0.1.0.canopus` & `luminkit_demo-0.1.0.canopus` | **PASS** | 3 targets + `i18n.bin` verified (`154112` B / `62464` B) |
+| **Mirage Real Emulator E2E + Widget Walk (`--widget-walk`)** | `xiaomi-band-10-pro-3.101.043` (`p67tc`) | **PASS** | `PASS 8/8`, `LIVE_WIDGETS metric=11 card=12 custom=13`, `demo_metric` live refresh `42 -> 43` + long-press Flashlight, `demo_card` click Flashlight, **`demo_custom` inline `+20%` patch (`60% -> 80%` label & bar) + `Open` Flashlight** (`/Volumes/Yulimfish/tmp/luminkit-emu/wave2b-043-r3/run.json`) |
+| **Mirage Real Emulator E2E + Widget Walk (`--widget-walk`)** | `xiaomi-band-11-4.100.211` (`q66nfc`) | **PASS** | `PASS 8/8`, `LIVE_WIDGETS metric=11 card=12 custom=13`, `pages[1]` Widget Page (`demo_metric` + `demo_card` + **`demo_custom` live patch `60% -> 80%` & bar + `Open` Flashlight**), Control Center intact verified (`/Volumes/Yulimfish/tmp/luminkit-emu/wave2b-211-r4/run.json`) |
+| **Mirage Real Emulator E2E + Widget Walk (`--widget-walk`)** | `xiaomi-band-11-4.100.230` (`q66ys`) | **PASS** | `PASS 8/8`, `LIVE_WIDGETS metric=11 card=12 custom=13`, `pages[1]` Widget Page (`demo_metric` + `demo_card` + **`demo_custom` live patch `60% -> 80%` & bar + `Open` Flashlight**), Control Center intact verified (`/Volumes/Yulimfish/tmp/luminkit-emu/wave2b-230-r4/run.json`) |
 | **Mirage Real Emulator E2E + Quick Tile Walk (`--tile-walk`)** | `xiaomi-band-10-pro-3.101.043` (`p67tc`) | **PASS** | Wave 2 regression pass (`PASS 8/8`, `LIVE_TILES toggle=9 action=10`, toggle/long-press/action click, Edit Mode safety): `/Volumes/Yulimfish/tmp/luminkit-emu/wave2-043-tile/run.json` |
 | **Mirage Real Emulator E2E + Quick Tile Walk (`--tile-walk`)** | `xiaomi-band-11-4.100.211` (`q66nfc`) | **PASS** | Wave 1 pass (`PASS 8/8`, `LIVE_TILES`, toggle/long-press/action click): `/Volumes/Yulimfish/tmp/luminkit-emu/wave1-211-final/run.json` |
 | **Mirage Real Emulator E2E + Quick Tile Walk (`--tile-walk`)** | `xiaomi-band-11-4.100.230` (`q66ys`) | **PASS** | Wave 2 regression pass (`PASS 8/8`, `LIVE_TILES`, toggle/long-press/action click): `/Volumes/Yulimfish/tmp/luminkit-emu/wave2-230-tile/run.json` |

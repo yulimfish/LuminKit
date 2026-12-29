@@ -262,11 +262,60 @@ static inline int32_t luminkit_open_page(
         return LUMINKIT_ERR_STATE;
     }
     if (client->service->abi_minor < 2u ||
-        client->service->struct_size < sizeof(struct luminkit_service_v1) ||
+        client->service->struct_size <
+            offsetof(struct luminkit_service_v1, open_page) +
+                sizeof(client->service->open_page) ||
         client->service->open_page == 0) {
         return LUMINKIT_ERR_UNSUPPORTED;
     }
     return client->service->open_page(client->generation, app_id, page_id);
+}
+
+static inline int32_t luminkit_widget_set_canvas(
+    const struct luminkit_client *client,
+    int32_t widget_id,
+    const struct luminkit_widget_canvas_v1 *canvas)
+{
+    if (!luminkit_client_is_bound(client)) {
+        return LUMINKIT_ERR_STATE;
+    }
+    if (client->service->abi_minor < 3u ||
+        client->service->struct_size < sizeof(struct luminkit_service_v1) ||
+        client->service->widget_set_canvas == 0) {
+        return LUMINKIT_ERR_UNSUPPORTED;
+    }
+    return client->service->widget_set_canvas(client->generation, widget_id, canvas);
+}
+
+static inline int32_t luminkit_widget_patch_nodes(
+    const struct luminkit_client *client,
+    int32_t widget_id,
+    const struct luminkit_widget_patch_v1 *patch)
+{
+    if (!luminkit_client_is_bound(client)) {
+        return LUMINKIT_ERR_STATE;
+    }
+    if (client->service->abi_minor < 3u ||
+        client->service->struct_size < sizeof(struct luminkit_service_v1) ||
+        client->service->widget_patch_nodes == 0) {
+        return LUMINKIT_ERR_UNSUPPORTED;
+    }
+    return client->service->widget_patch_nodes(client->generation, widget_id, patch);
+}
+
+static inline int32_t luminkit_widget_query_metrics(
+    const struct luminkit_client *client,
+    struct luminkit_widget_metrics_v1 *out_metrics)
+{
+    if (!luminkit_client_is_bound(client)) {
+        return LUMINKIT_ERR_STATE;
+    }
+    if (client->service->abi_minor < 3u ||
+        client->service->struct_size < sizeof(struct luminkit_service_v1) ||
+        client->service->widget_query_metrics == 0) {
+        return LUMINKIT_ERR_UNSUPPORTED;
+    }
+    return client->service->widget_query_metrics(client->generation, out_metrics);
 }
 
 #ifdef __cplusplus

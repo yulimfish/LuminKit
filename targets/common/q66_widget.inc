@@ -21,6 +21,8 @@
 #error "q66_widget.inc requires Q66_HOME_TV_ADDR"
 #endif
 
+#include "luminkit_widget_layout.h"
+
 #define Q66_TV_LV_PCT_100      ((int32_t)0x20000064u)
 #define Q66_TV_FLAG_SCROLLABLE UINT32_C(16)
 #define Q66_TV_MAX_RIGHT_SLOTS 16
@@ -31,6 +33,10 @@
 #define Q66_STYLE_PAD_BOTTOM   UINT32_C(17)
 #define Q66_STYLE_PAD_LEFT     UINT32_C(18)
 #define Q66_STYLE_PAD_RIGHT    UINT32_C(19)
+#define Q66_STYLE_BORDER_COLOR UINT32_C(49)
+#define Q66_STYLE_BORDER_OPA   UINT32_C(50)
+#define Q66_STYLE_TEXT_OPA     UINT32_C(89)
+#define Q66_LV_PART_INDICATOR  UINT32_C(0x20000)
 
 #define Q66_COLOR_WIDGET_BG    UINT32_C(0x00222222)
 #define Q66_COLOR_WIDGET_HDR   UINT32_C(0x008FA3BF)
@@ -71,6 +77,8 @@ struct q66_widget_entry {
     void *title_obj;
     void *sub_obj;
     void *val_obj;
+    void *node_objs[LUMINKIT_WIDGET_MAX_NODES];
+    void *node_sub_objs[LUMINKIT_WIDGET_MAX_NODES];
 };
 
 static struct {
@@ -84,6 +92,12 @@ static struct {
     void *lk_deck;
     struct q66_widget_entry widgets[LUMINKIT_MAX_WIDGETS];
 } s_q66_w;
+
+static void q66_style_set_sel(void *obj, uint32_t prop, uint32_t val, uint32_t sel)
+{
+    ((void (*)(void *, uint32_t, uint32_t, uint32_t))(uintptr_t)
+         FW_UI_STYLE_SET)(obj, prop, val, sel);
+}
 
 static void q66_widget_copy_payload(char *dst, uint32_t cap,
                                     const void *payload, uint32_t len)
@@ -127,6 +141,7 @@ static int32_t q66_widget_card_height(uint32_t size_class)
 static void q66_widget_clear_refs(void)
 {
     uint32_t i;
+    uint32_t j;
     s_q66_w.lk_deck = 0;
     s_q66_w.last_hidden = 0u;
     for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
@@ -136,12 +151,152 @@ static void q66_widget_clear_refs(void)
         s_q66_w.widgets[i].title_obj = 0;
         s_q66_w.widgets[i].sub_obj = 0;
         s_q66_w.widgets[i].val_obj = 0;
+        for (j = 0u; j < LUMINKIT_WIDGET_MAX_NODES; j++) {
+            s_q66_w.widgets[i].node_objs[j] = 0;
+            s_q66_w.widgets[i].node_sub_objs[j] = 0;
+        }
+    }
+}
+
+static uintptr_t q66_font_style_ptr(uint8_t font_size)
+{
+    if (font_size >= LUMINKIT_WFONT_MEDIUM) {
+        return (uintptr_t)FW_STYLE_MISANS_MEDIUM_28;
+    }
+    return (uintptr_t)FW_STYLE_MISANS_MEDIUM_24;
+}
+
+static uint32_t q66_text_align_val(uint8_t text_align)
+{
+    switch (text_align) {
+    case LUMINKIT_WTALIGN_CENTER: return Q66_TEXT_ALIGN_CENTER;
+    case LUMINKIT_WTALIGN_RIGHT:  return 3u;
+    default:                      return Q66_TEXT_ALIGN_LEFT;
+    }
+}
+
+static void q66_apply_node_visual(void *obj,
+                                  void *sub_obj,
+                                  void *parent,
+                                  int32_t nx,
+                                  int32_t ny,
+                                  const struct luminkit_widget_node_v1 *n)
+{
+    uint32_t n_opa;
+    if (obj == 0 || n == 0) return;
+
+    if ((n->flags & LUMINKIT_WNODE_FLAG_HIDDEN) != 0u) {
+        q66_add_flag(obj, Q66_LV_FLAG_HIDDEN);
+    } else {
+        q66_clear_flag(obj, Q66_LV_FLAG_HIDDEN);
+    }
+
+    n_opa = (n->opa == 0u) ? 255u : (uint32_t)n->opa;
+    q66_style_set(obj, Q66_STYLE_OPA, n_opa);
+
+    if (n->border_width > 0u) {
+        q66_style_set(obj, Q66_STYLE_BORDER_WIDTH, n->border_width);
+        q66_style_set(obj, Q66_STYLE_BORDER_COLOR, n->border_color);
+        q66_style_set(obj, Q66_STYLE_BORDER_OPA, n->border_opa > 0u ? n->border_opa : 255u);
+    } else {
+        q66_style_set(obj, Q66_STYLE_BORDER_WIDTH, 0u);
+    }
+
+    switch (n->type) {
+    case LUMINKIT_WNODE_BOX:
+        q66_style_set(obj, Q66_STYLE_BG_COLOR, n->bg_color);
+        q66_style_set(obj, Q66_STYLE_BG_OPA, n->bg_opa);
+        q66_style_set(obj, Q66_STYLE_RADIUS, n->radius);
+        break;
+    case LUMINKIT_WNODE_LABEL:
+        ((void (*)(void *, const char *))(uintptr_t)FW_LV_LABEL_SET_TEXT)(obj, n->text);
+        q66_style_set(obj, Q66_STYLE_TEXT_COLOR, n->fg_color);
+        q66_style_set(obj, Q66_STYLE_TEXT_OPA, n->fg_opa > 0u ? n->fg_opa : 255u);
+        q66_style_set(obj, Q66_STYLE_TEXT_ALIGN, q66_text_align_val(n->text_align));
+        if (n->bg_opa > 0u) {
+            q66_style_set(obj, Q66_STYLE_BG_COLOR, n->bg_color);
+            q66_style_set(obj, Q66_STYLE_BG_OPA, n->bg_opa);
+            q66_style_set(obj, Q66_STYLE_RADIUS, n->radius);
+        }
+        break;
+    case LUMINKIT_WNODE_IMAGE:
+        if (n->text[0] != '\0') {
+            ((void (*)(void *, const void *))(uintptr_t)FW_LV_IMAGE_SET_SRC)(obj, n->text);
+        }
+        if (n->scale_x > 0u || n->scale_y > 0u) {
+            int32_t sx = (n->scale_x > 0u) ? (int32_t)n->scale_x : 256;
+            int32_t sy = (n->scale_y > 0u) ? (int32_t)n->scale_y : 256;
+            ((void (*)(void *, int32_t, int32_t))(uintptr_t)FW_UI_IMAGE_SCALE)(obj, sx, sy);
+        }
+        break;
+    case LUMINKIT_WNODE_BAR: {
+        int32_t bmax = (n->value_max == n->value_min && n->value_min == 0) ? 100 : n->value_max;
+        ((void (*)(void *, int32_t, int32_t))(uintptr_t)FW_LV_BAR_SET_RANGE)(
+            obj, n->value_min, bmax);
+        ((void (*)(void *, int32_t, uint32_t))(uintptr_t)FW_LV_BAR_SET_VALUE)(
+            obj, n->value_cur, 0u);
+        q66_style_set_sel(obj, Q66_STYLE_BG_COLOR, n->bg_color, 0u);
+        q66_style_set_sel(obj, Q66_STYLE_BG_OPA, n->bg_opa > 0u ? n->bg_opa : 255u, 0u);
+        q66_style_set_sel(obj, Q66_STYLE_RADIUS, n->radius, 0u);
+        q66_style_set_sel(obj, Q66_STYLE_BG_COLOR, n->fg_color, Q66_LV_PART_INDICATOR);
+        q66_style_set_sel(obj, Q66_STYLE_BG_OPA, n->fg_opa > 0u ? n->fg_opa : 255u,
+                          Q66_LV_PART_INDICATOR);
+        q66_style_set_sel(obj, Q66_STYLE_RADIUS, n->radius, Q66_LV_PART_INDICATOR);
+        break;
+    }
+    case LUMINKIT_WNODE_BUTTON:
+        q66_style_set(obj, Q66_STYLE_BG_COLOR, n->bg_color);
+        q66_style_set(obj, Q66_STYLE_BG_OPA, n->bg_opa > 0u ? n->bg_opa : 255u);
+        q66_style_set(obj, Q66_STYLE_RADIUS, n->radius);
+        if (sub_obj != 0) {
+            ((void (*)(void *, const char *))(uintptr_t)FW_LV_LABEL_SET_TEXT)(
+                sub_obj, n->text);
+            q66_style_set(sub_obj, Q66_STYLE_TEXT_COLOR, n->fg_color);
+            q66_style_set(sub_obj, Q66_STYLE_TEXT_OPA, n->fg_opa > 0u ? n->fg_opa : 255u);
+            q66_style_set(sub_obj, Q66_STYLE_TEXT_ALIGN, q66_text_align_val(n->text_align));
+        }
+        break;
+    default:
+        break;
+    }
+    if (parent != 0) {
+        q66_align_to(obj, parent, Q66_LV_ALIGN_TOP_LEFT, nx, ny);
     }
 }
 
 static void q66_widget_apply_visual(struct q66_widget_entry *e)
 {
+    const struct luminkit_widget_canvas_v1 *canvas;
+    const struct luminkit_widget_node_v1 *nodes = 0;
+    uint32_t ncount = 0u;
+
     if (e == 0 || !e->used || e->card_obj == 0) return;
+
+    canvas = luminkit_core_widget_get_canvas(e->widget_id, &nodes, &ncount);
+    if (canvas != 0) {
+        struct luminkit_resolved_canvas resolved;
+        uint32_t j;
+        luminkit_widget_layout_solve(canvas, nodes, ncount, 196,
+                                     q66_widget_card_height(e->size_class), &resolved);
+        for (j = 0u; j < ncount && j < LUMINKIT_WIDGET_MAX_NODES; j++) {
+            void *nobj = e->node_objs[j];
+            void *parent;
+            if (nobj == 0) continue;
+            parent = (nodes[j].parent_index >= 0 && (uint32_t)nodes[j].parent_index < j &&
+                      e->node_objs[nodes[j].parent_index] != 0)
+                ? e->node_objs[nodes[j].parent_index]
+                : e->card_obj;
+            q66_set_size(nobj, resolved.nodes[j].w, resolved.nodes[j].h);
+            q66_apply_node_visual(nobj, e->node_sub_objs[j], parent,
+                                  resolved.nodes[j].x, resolved.nodes[j].y, &nodes[j]);
+            if (e->node_sub_objs[j] != 0) {
+                q66_set_size(e->node_sub_objs[j], resolved.nodes[j].w, 30);
+                q66_align_to(e->node_sub_objs[j], nobj, Q66_LV_ALIGN_CENTER, 0, 0);
+            }
+        }
+        ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(e->card_obj);
+        return;
+    }
 
     if (e->accent_obj != 0) {
         q66_style_set(e->accent_obj, Q66_STYLE_BG_COLOR,
@@ -188,21 +343,44 @@ static void q66_on_widget_event(void *event)
 {
     uint32_t code;
     void *ud;
+    uint32_t packed;
+    uint32_t slot_idx;
+    uint32_t tag;
     int32_t widget_id;
+    uint32_t action_code;
 
     if (!s_q66_w.active || event == 0) return;
     code = (uint32_t)(*(const uint16_t *)((const uint8_t *)event + 8u)) & 0x7FFFu;
     ud = *(void *const *)((const uint8_t *)event + 12u);
-    widget_id = (int32_t)(intptr_t)ud;
+    packed = (uint32_t)(uintptr_t)ud;
+    slot_idx = (packed >> 8) - 1u;
+    tag = packed & 0xFFu;
+    if (slot_idx >= LUMINKIT_MAX_WIDGETS || !s_q66_w.widgets[slot_idx].used) return;
+    widget_id = s_q66_w.widgets[slot_idx].widget_id;
     if (widget_id <= 0) return;
 
-    if (code == Q66_LV_EVT_SHORT_CLICKED) {
-        (void)luminkit_core_dispatch_widget_action(widget_id, LUMINKIT_WIDGET_ACTION_CLICK);
-        q66_widget_sync_visuals_now();
-    } else if (code == Q66_LV_EVT_LONG_PRESSED) {
-        (void)luminkit_core_dispatch_widget_action(widget_id, LUMINKIT_WIDGET_ACTION_LONG_PRESS);
-        q66_widget_sync_visuals_now();
+    if (code != Q66_LV_EVT_SHORT_CLICKED && code != Q66_LV_EVT_LONG_PRESSED) return;
+
+    action_code = (code == Q66_LV_EVT_LONG_PRESSED)
+        ? LUMINKIT_WIDGET_ACTION_LONG_PRESS
+        : LUMINKIT_WIDGET_ACTION_CLICK;
+
+    if (tag > 0u) {
+        const struct luminkit_widget_node_v1 *nodes = 0;
+        uint32_t ncount = 0u;
+        uint32_t node_idx = tag - 1u;
+        if (luminkit_core_widget_get_canvas(widget_id, &nodes, &ncount) != 0 &&
+            node_idx < ncount) {
+            if (code == Q66_LV_EVT_LONG_PRESSED && nodes[node_idx].long_press_action != 0u) {
+                action_code = nodes[node_idx].long_press_action;
+            } else if (code == Q66_LV_EVT_SHORT_CLICKED && nodes[node_idx].click_action != 0u) {
+                action_code = nodes[node_idx].click_action;
+            }
+        }
     }
+
+    (void)luminkit_core_dispatch_widget_action(widget_id, action_code);
+    q66_widget_sync_visuals_now();
 }
 
 static uint32_t q66_count_widgets(void)
@@ -228,11 +406,112 @@ static void q66_unmount_deck_if_alive(void *current_page_obj)
     }
 }
 
+static void q66_mount_custom_nodes(uint32_t slot_idx,
+                                   struct q66_widget_entry *e,
+                                   void *card,
+                                   const struct luminkit_widget_node_v1 *nodes,
+                                   uint32_t ncount,
+                                   const struct luminkit_resolved_canvas *resolved)
+{
+    uint32_t j;
+    for (j = 0u; j < ncount && j < LUMINKIT_WIDGET_MAX_NODES; j++) {
+        const struct luminkit_widget_node_v1 *n = &nodes[j];
+        void *parent = (n->parent_index >= 0 && (uint32_t)n->parent_index < j &&
+                        e->node_objs[n->parent_index] != 0)
+            ? e->node_objs[n->parent_index]
+            : card;
+        void *nobj = 0;
+        void *sub = 0;
+
+        switch (n->type) {
+        case LUMINKIT_WNODE_BOX:
+            nobj = ((void *(*)(void *))(uintptr_t)FW_LV_OBJECT_CREATE)(parent);
+            if (nobj != 0) {
+                ((void (*)(void *))(uintptr_t)FW_LV_OBJECT_REMOVE_STYLES)(nobj);
+                q66_clear_flag(nobj, Q66_LV_FLAG_SCROLLABLE);
+                q66_style_set(nobj, Q66_STYLE_CLIP_CORNER,
+                              (n->flags & LUMINKIT_WNODE_FLAG_CLIP_CORNER) ? 1u : 0u);
+            }
+            break;
+        case LUMINKIT_WNODE_LABEL:
+            nobj = ((void *(*)(void *))(uintptr_t)FW_LV_LABEL_CREATE)(parent);
+            if (nobj != 0) {
+                ((void (*)(void *, const void *, uint32_t, uint32_t))(uintptr_t)
+                     FW_LVX_STYLE_APPLY)(nobj,
+                                         (const void *)q66_font_style_ptr(n->font_size),
+                                         255u, 0u);
+                ((void (*)(void *, uint32_t))(uintptr_t)FW_LV_LABEL_LONG_MODE)(nobj, 0u);
+            }
+            break;
+        case LUMINKIT_WNODE_IMAGE:
+            nobj = ((void *(*)(void *))(uintptr_t)FW_LV_IMAGE_CREATE)(parent);
+            break;
+        case LUMINKIT_WNODE_BAR:
+            nobj = ((void *(*)(void *))(uintptr_t)FW_LV_BAR_CREATE)(parent);
+            if (nobj != 0) {
+                q66_clear_flag(nobj, Q66_LV_FLAG_CLICKABLE);
+            }
+            break;
+        case LUMINKIT_WNODE_BUTTON:
+            nobj = ((void *(*)(void *))(uintptr_t)FW_LV_OBJECT_CREATE)(parent);
+            if (nobj != 0) {
+                ((void (*)(void *))(uintptr_t)FW_LV_OBJECT_REMOVE_STYLES)(nobj);
+                q66_clear_flag(nobj, Q66_LV_FLAG_SCROLLABLE);
+                q66_set_size(nobj, resolved->nodes[j].w, resolved->nodes[j].h);
+                q66_style_set(nobj, Q66_STYLE_CLIP_CORNER, 1u);
+                sub = ((void *(*)(void *))(uintptr_t)FW_LV_LABEL_CREATE)(nobj);
+                if (sub != 0) {
+                    ((void (*)(void *, const void *, uint32_t, uint32_t))(uintptr_t)
+                         FW_LVX_STYLE_APPLY)(sub,
+                                             (const void *)q66_font_style_ptr(n->font_size),
+                                             255u, 0u);
+                    ((void (*)(void *, uint32_t))(uintptr_t)FW_LV_LABEL_LONG_MODE)(sub, 0u);
+                    q66_clear_flag(sub, Q66_LV_FLAG_CLICKABLE);
+                    q66_style_set(sub, Q66_STYLE_OPA, 255u);
+                    q66_set_size(sub, resolved->nodes[j].w, 30);
+                    q66_align_to(sub, nobj, Q66_LV_ALIGN_CENTER, 0, 0);
+                }
+            }
+            break;
+        default:
+            break;
+        }
+
+        if (nobj == 0) continue;
+
+        q66_set_size(nobj, resolved->nodes[j].w, resolved->nodes[j].h);
+        if (n->type == LUMINKIT_WNODE_BUTTON ||
+            (n->flags & LUMINKIT_WNODE_FLAG_CLICKABLE) != 0u) {
+            void *ud = (void *)(uintptr_t)(((slot_idx + 1u) << 8) | ((j + 1u) & 0xFFu));
+            q66_add_flag(nobj, Q66_LV_FLAG_CLICKABLE);
+            q66_add_event(nobj, q66_on_widget_event, Q66_LV_EVT_SHORT_CLICKED, ud);
+            q66_add_event(nobj, q66_on_widget_event, Q66_LV_EVT_LONG_PRESSED, ud);
+        }
+
+        e->node_objs[j] = nobj;
+        e->node_sub_objs[j] = sub;
+        q66_apply_node_visual(nobj, sub, parent,
+                              resolved->nodes[j].x, resolved->nodes[j].y, n);
+    }
+}
+
 static void q66_mount_deck(void *page_obj)
 {
     uint32_t count;
     uint32_t i;
-    int32_t y_off = 56;
+    uint32_t slot_map[LUMINKIT_MAX_WIDGETS];
+    int32_t card_w[LUMINKIT_MAX_WIDGETS];
+    int32_t card_h[LUMINKIT_MAX_WIDGETS];
+    uint8_t inline_flags[LUMINKIT_MAX_WIDGETS];
+    uint8_t margins[LUMINKIT_MAX_WIDGETS];
+    int32_t pack_x[LUMINKIT_MAX_WIDGETS];
+    int32_t pack_y[LUMINKIT_MAX_WIDGETS];
+    struct luminkit_resolved_canvas resolved_list[LUMINKIT_MAX_WIDGETS];
+    const struct luminkit_widget_canvas_v1 *canvases[LUMINKIT_MAX_WIDGETS];
+    const struct luminkit_widget_node_v1 *node_ptrs[LUMINKIT_MAX_WIDGETS];
+    uint32_t node_cnts[LUMINKIT_MAX_WIDGETS];
+    uint32_t active_n = 0u;
+    int32_t total_h = 0;
     void *deck;
     void *hdr;
 
@@ -241,16 +520,52 @@ static void q66_mount_deck(void *page_obj)
         return;
     }
 
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        struct q66_widget_entry *e = &s_q66_w.widgets[i];
+        if (!e->used) continue;
+        slot_map[active_n] = i;
+        node_ptrs[active_n] = 0;
+        node_cnts[active_n] = 0u;
+        canvases[active_n] = luminkit_core_widget_get_canvas(
+            e->widget_id, &node_ptrs[active_n], &node_cnts[active_n]);
+        if (canvases[active_n] != 0) {
+            luminkit_widget_layout_solve(canvases[active_n], node_ptrs[active_n],
+                                         node_cnts[active_n], 196,
+                                         q66_widget_card_height(e->size_class),
+                                         &resolved_list[active_n]);
+            card_w[active_n] = resolved_list[active_n].card_w;
+            card_h[active_n] = resolved_list[active_n].card_h;
+            inline_flags[active_n] =
+                (canvases[active_n]->flags & LUMINKIT_WCANVAS_FLAG_INLINE) ? 1u : 0u;
+            margins[active_n] = canvases[active_n]->margin_bottom;
+        } else {
+            card_w[active_n] = 196;
+            card_h[active_n] = q66_widget_card_height(e->size_class);
+            inline_flags[active_n] = 0u;
+            margins[active_n] = 0u;
+        }
+        active_n++;
+    }
+    if (active_n == 0u) return;
+
+    luminkit_widget_deck_pack(card_w, card_h, inline_flags, margins, active_n,
+                              196, 12, pack_x, pack_y, &total_h);
+
     deck = ((void *(*)(void *))(uintptr_t)FW_LV_OBJECT_CREATE)(page_obj);
     if (deck == 0) return;
 
     ((void (*)(void *))(uintptr_t)FW_LV_OBJECT_REMOVE_STYLES)(deck);
     q66_set_size(deck, 212, 520);
     q66_align_to(deck, page_obj, Q66_LV_ALIGN_TOP_LEFT, 0, 0);
+    if (56 + total_h + 24 > 520) {
+        q66_add_flag(deck, Q66_TV_FLAG_SCROLLABLE);
+    } else {
+        q66_clear_flag(deck, Q66_TV_FLAG_SCROLLABLE);
+    }
     q66_style_set(deck, Q66_STYLE_BG_OPA, 0u);
     q66_style_set(deck, Q66_STYLE_BORDER_WIDTH, 0u);
     q66_style_set(deck, Q66_STYLE_PAD_TOP, 0u);
-    q66_style_set(deck, Q66_STYLE_PAD_BOTTOM, 24u);
+    q66_style_set(deck, Q66_STYLE_PAD_BOTTOM, 48u);
     q66_style_set(deck, Q66_STYLE_PAD_LEFT, 0u);
     q66_style_set(deck, Q66_STYLE_PAD_RIGHT, 0u);
     q66_add_event(deck, q66_on_deck_delete, Q66_LV_EVT_DELETE, 0);
@@ -270,25 +585,59 @@ static void q66_mount_deck(void *page_obj)
 
     s_q66_w.lk_deck = deck;
 
-    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
-        struct q66_widget_entry *e = &s_q66_w.widgets[i];
-        int32_t card_h;
+    for (i = 0u; i < active_n; i++) {
+        uint32_t slot_idx = slot_map[i];
+        struct q66_widget_entry *e = &s_q66_w.widgets[slot_idx];
+        int32_t cw = card_w[i];
+        int32_t ch = card_h[i];
         int32_t text_x;
         int32_t text_w;
         void *card;
         void *accent;
         void *lbl;
+        void *card_ud = (void *)(uintptr_t)((slot_idx + 1u) << 8);
 
-        if (!e->used) continue;
-
-        card_h = q66_widget_card_height(e->size_class);
         card = ((void *(*)(void *))(uintptr_t)FW_LV_OBJECT_CREATE)(deck);
         if (card == 0) continue;
 
         ((void (*)(void *))(uintptr_t)FW_LV_OBJECT_REMOVE_STYLES)(card);
         q66_clear_flag(card, Q66_LV_FLAG_SCROLLABLE);
-        q66_set_size(card, 196, card_h);
-        q66_align_to(card, deck, Q66_LV_ALIGN_TOP_MID, 0, y_off);
+        q66_set_size(card, cw, ch);
+        q66_align_to(card, deck, Q66_LV_ALIGN_TOP_LEFT, 8 + pack_x[i], 56 + pack_y[i]);
+
+        if ((e->flags & LUMINKIT_WIDGET_FLAG_INTERACTIVE) != 0u || e->has_action != 0u) {
+            q66_add_flag(card, Q66_LV_FLAG_CLICKABLE);
+            q66_add_event(card, q66_on_widget_event, Q66_LV_EVT_SHORT_CLICKED, card_ud);
+            q66_add_event(card, q66_on_widget_event, Q66_LV_EVT_LONG_PRESSED, card_ud);
+        }
+
+        e->card_obj = card;
+        e->accent_obj = 0;
+        e->img_obj = 0;
+        e->title_obj = 0;
+        e->sub_obj = 0;
+        e->val_obj = 0;
+
+        if (canvases[i] != 0) {
+            const struct luminkit_widget_canvas_v1 *cv = canvases[i];
+            q66_style_set(card, Q66_STYLE_BG_COLOR, cv->bg_color);
+            q66_style_set(card, Q66_STYLE_BG_OPA, cv->bg_opa);
+            q66_style_set(card, Q66_STYLE_RADIUS, cv->radius);
+            q66_style_set(card, Q66_STYLE_CLIP_CORNER,
+                          (cv->flags & LUMINKIT_WCANVAS_FLAG_NO_CLIP) ? 0u : 1u);
+            if (cv->border_width > 0u) {
+                q66_style_set(card, Q66_STYLE_BORDER_WIDTH, cv->border_width);
+                q66_style_set(card, Q66_STYLE_BORDER_COLOR, cv->border_color);
+                q66_style_set(card, Q66_STYLE_BORDER_OPA,
+                              cv->border_opa > 0u ? cv->border_opa : 255u);
+            } else {
+                q66_style_set(card, Q66_STYLE_BORDER_WIDTH, 0u);
+            }
+            q66_mount_custom_nodes(slot_idx, e, card, node_ptrs[i], node_cnts[i],
+                                   &resolved_list[i]);
+            continue;
+        }
+
         q66_style_set(card, Q66_STYLE_BG_COLOR, Q66_COLOR_WIDGET_BG);
         q66_style_set(card, Q66_STYLE_BG_OPA, 255u);
         q66_style_set(card, Q66_STYLE_RADIUS,
@@ -296,31 +645,18 @@ static void q66_mount_deck(void *page_obj)
         q66_style_set(card, Q66_STYLE_CLIP_CORNER, 1u);
         q66_style_set(card, Q66_STYLE_BORDER_WIDTH, 0u);
 
-        if ((e->flags & LUMINKIT_WIDGET_FLAG_INTERACTIVE) != 0u || e->has_action != 0u) {
-            q66_add_flag(card, Q66_LV_FLAG_CLICKABLE);
-            q66_add_event(card, q66_on_widget_event, Q66_LV_EVT_SHORT_CLICKED,
-                          (void *)(intptr_t)e->widget_id);
-            q66_add_event(card, q66_on_widget_event, Q66_LV_EVT_LONG_PRESSED,
-                          (void *)(intptr_t)e->widget_id);
-        }
-
         accent = ((void *(*)(void *))(uintptr_t)FW_LV_OBJECT_CREATE)(card);
         if (accent != 0) {
             ((void (*)(void *))(uintptr_t)FW_LV_OBJECT_REMOVE_STYLES)(accent);
             q66_clear_flag(accent, Q66_LV_FLAG_SCROLLABLE);
-            q66_set_size(accent, 6, card_h - 28);
+            q66_set_size(accent, 6, ch - 28);
             q66_align_to(accent, card, Q66_LV_ALIGN_TOP_LEFT, 10, 14);
             q66_style_set(accent, Q66_STYLE_RADIUS, 3u);
             q66_style_set(accent, Q66_STYLE_BG_OPA, 255u);
             q66_style_set(accent, Q66_STYLE_BORDER_WIDTH, 0u);
         }
 
-        e->card_obj = card;
         e->accent_obj = accent;
-        e->img_obj = 0;
-        e->title_obj = 0;
-        e->sub_obj = 0;
-        e->val_obj = 0;
         e->has_icon = (e->icon_path[0] != '\0') ? 1u : 0u;
 
         text_x = 24;
@@ -387,7 +723,6 @@ static void q66_mount_deck(void *page_obj)
         }
 
         q66_widget_apply_visual(e);
-        y_off += card_h + 12;
     }
 
     ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(page_obj);
@@ -730,6 +1065,27 @@ static int32_t q66_widget_detach(const struct canopus_context_v1 *ctx,
         if (s_q66_w.widgets[i].used && s_q66_w.widgets[i].widget_id == widget_id) {
             canopus_memset(&s_q66_w.widgets[i], 0, sizeof(s_q66_w.widgets[i]));
             s_q66_w.struct_dirty = 1u;
+            return LUMINKIT_OK;
+        }
+    }
+    return LUMINKIT_ERR_NOTFOUND;
+}
+
+static int32_t q66_widget_canvas_sync(const struct canopus_context_v1 *ctx,
+                                      int32_t widget_id,
+                                      uint8_t structural_change)
+{
+    uint32_t i;
+    (void)ctx;
+
+    if (widget_id <= 0) return LUMINKIT_ERR_ARGUMENT;
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        if (s_q66_w.widgets[i].used && s_q66_w.widgets[i].widget_id == widget_id) {
+            if (structural_change) {
+                s_q66_w.struct_dirty = 1u;
+            } else {
+                s_q66_w.visual_dirty = 1u;
+            }
             return LUMINKIT_OK;
         }
     }

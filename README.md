@@ -5,7 +5,7 @@
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Canopus ABI](https://img.shields.io/badge/Canopus_ABI-2-brightgreen.svg)](Canopus.toml)
-[![LuminKit ABI](https://img.shields.io/badge/LuminKit_ABI-1.2-informational.svg)](include/luminkit_abi.h)
+[![LuminKit ABI](https://img.shields.io/badge/LuminKit_ABI-1.3-informational.svg)](include/luminkit_abi.h)
 
 ---
 
@@ -17,7 +17,7 @@
   - [`demo/luminkit_demo/`](demo/luminkit_demo/) — 伴生 Canopus 测试模块（用于联调模块间总线发现、能力查询与四域接口）
   - [`demo/quickapp-demo/`](demo/quickapp-demo/) — 伴生快应用调用示例（`@app-module/luminkit`）
 - **四大能力域**：
-  1. **小组件 (`widget`)**：注册 / 更新 / 注销小组件槽位与交互回调（`LUMINKIT_WIDGET_ACTION_CLICK` / `LUMINKIT_WIDGET_ACTION_LONG_PRESS`）
+  1. **小组件 (`widget`)**：支持模板卡片（`CARD` / `METRIC` / `LIST` / `CUSTOM`）与 **ABI 1.3 自由布局声明式画布**（[`luminkit_widget_dsl.h`](include/luminkit_widget_dsl.h) — 卡片尺寸/圆角/边框/内边距/同行紧凑排布、嵌套 `BOX` 容器的 `ABSOLUTE` 九点锚点 / `COLUMN` / `ROW` / `GRID` 布局、`%` 与 `AUTO` 尺寸、`BOX` / `LABEL` / `IMAGE` / `BAR` / `BUTTON` 原语、节点级点击与长按回调、`luminkit_widget_patch_nodes` 局部热更新及 `luminkit_widget_query_metrics` 设备度量查询）
   2. **通知 (`notification`)**：发送 / 标签替换 / 取消 / 配额查询（当前已接入 Canopus `ctx->notify` 基础桥接）
   3. **超级岛通知 (`super_island`)**：发布 / 更新进度与配色 / 关闭实时胶囊
   4. **控制中心快捷按钮 (`quick_tile`)**：注册 / 更新 / 状态同步 / 注销快捷开关，支持单击开关切换、长按进入页面、单击直接进入页面（`luminkit_open_page`）
@@ -43,8 +43,8 @@
 |           +---------------------+----------------------+          |
 |                                 v                                 |
 |  +--------------------------------------------------------------+ |
-|  | Portable Core (`src/core.c`, `src/config.c`)                 | |
-|  | Generation Guard · KV Gates · 4-Domain Slot Registries · LMK1| |
+|  | Portable Core (`src/core.c`, `widget_layout.c`, `config.c`)  | |
+|  | Generation Guard · KV Gates · 4-Domain Slots · 48-Node Solver| |
 |  +------------------------------+-------------------------------+ |
 |                                 | struct luminkit_target_ops      |
 |                                 v                                 |
