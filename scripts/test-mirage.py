@@ -321,14 +321,14 @@ def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
 
         def boot_and_load():
             run_ctl(miragectl, args.library, "boot", device)
-            time.sleep(35)
+            time.sleep(40)
             try:
                 run_ctl(miragectl, args.library, "sh", device, "insmod /data/canopus/sup.elf canopus_supervisor")
             except RuntimeError:
                 pass
             run_ctl(miragectl, args.library, "tap", device, 168, 240)
             run_ctl(miragectl, args.library, "tap", device, 168, 240)
-            time.sleep(10)
+            time.sleep(8)
 
         def drv(*dargs):
             out = run_ctl(miragectl, args.library, "sh", device, "lua /data/canopus/driver.lua " + " ".join(dargs))
@@ -355,7 +355,98 @@ def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
         boot_and_load()
 
         record["restore"] = drv("cmd", "restore")
-        record["status_final"] = drv("status")
+        record["status_final"] = record["restore"]
+
+        if args.tile_walk:
+            shots = work / "tile-shots"
+            shots.mkdir(parents=True, exist_ok=True)
+            sys.path.insert(0, str(canopus_root / "scripts/emu"))
+            from ui_pages import png_rows
+
+            def take(name):
+                p = shots / f"{name}.png"
+                run_ctl(miragectl, args.library, "screenshot", device, p)
+                return p
+
+            def rgb_at(path, x, y):
+                rows, bpp = png_rows(path)
+                return list(rows[y][x * bpp:x * bpp + 3])
+
+            # Keep screen awake (still lit from boot_and_load) and swipe RIGHT to open Control Center
+            run_ctl(miragectl, args.library, "tap", device, 168, 240, check=False)
+            time.sleep(0.8)
+            run_ctl(miragectl, args.library, "swipe", device, 20, 240, 300, 240, 300)
+            time.sleep(1.8)
+            run_ctl(miragectl, args.library, "swipe", device, 168, 420, 168, 60, 350)
+            time.sleep(1.2)
+            s_init = take("tile-01-initial")
+            init_rgb = rgb_at(s_init, 40, 360)
+            record["tile_init_rgb"] = init_rgb
+            if max(init_rgb) > 60 or min(init_rgb) < 15:
+                raise RuntimeError(f"p67 Control Center initial tile not visible at (40,360) (rgb={init_rgb}, {s_init})")
+
+            # 1. Single tap Toggle tile (84, 395) -> ON (active blue #277AF7)
+            run_ctl(miragectl, args.library, "tap", device, 84, 395)
+            time.sleep(1.2)
+            s_on = take("tile-02-toggle-on")
+            on_rgb = rgb_at(s_on, 40, 360)
+            record["tile_on_rgb"] = on_rgb
+            if on_rgb[2] < 180 or on_rgb[2] <= on_rgb[0] + 80:
+                raise RuntimeError(f"p67 toggle tile did not turn blue on click (rgb={on_rgb}, {s_on})")
+
+            # 2. Single tap Toggle tile again -> OFF (dark #222222)
+            run_ctl(miragectl, args.library, "tap", device, 84, 395)
+            time.sleep(1.2)
+            s_off = take("tile-03-toggle-off")
+            off_rgb = rgb_at(s_off, 40, 360)
+            record["tile_off_rgb"] = off_rgb
+            if max(off_rgb) > 80:
+                raise RuntimeError(f"p67 toggle tile did not return dark on 2nd click (rgb={off_rgb}, {s_off})")
+
+            # 3. Tap ON again, then long press (84, 395) for 1200ms -> opens Flashlight page
+            run_ctl(miragectl, args.library, "tap", device, 84, 395)
+            time.sleep(1.0)
+            run_ctl(miragectl, args.library, "swipe", device, 84, 395, 84, 395, 1200)
+            time.sleep(1.8)
+            s_lp = take("tile-04-long-press-page")
+            lp_rgb = rgb_at(s_lp, 168, 240)
+            record["tile_long_press_rgb"] = lp_rgb
+            if min(lp_rgb) < 200:
+                raise RuntimeError(f"p67 long press did not open Flashlight page (rgb={lp_rgb}, {s_lp})")
+
+            # 4. Swipe right back to Control Center, then single tap Action tile (252, 395) -> opens Flashlight page
+            run_ctl(miragectl, args.library, "swipe", device, 15, 240, 310, 240, 300)
+            time.sleep(1.8)
+            take("tile-05-back-to-cc")
+            run_ctl(miragectl, args.library, "tap", device, 252, 395)
+            time.sleep(1.8)
+            s_act = take("tile-06-action-click-page")
+            act_rgb = rgb_at(s_act, 168, 240)
+            record["tile_action_click_rgb"] = act_rgb
+            if min(act_rgb) < 200:
+                raise RuntimeError(f"p67 action tile click did not open Flashlight page (rgb={act_rgb}, {s_act})")
+
+            # 5. Swipe back, enter Edit Mode (hides LuminKit tiles), then exit Edit Mode (restores them)
+            run_ctl(miragectl, args.library, "swipe", device, 15, 240, 310, 240, 300)
+            time.sleep(1.5)
+            run_ctl(miragectl, args.library, "tap", device, 168, 285)
+            time.sleep(1.5)
+            take("tile-07-edit-mode")
+            run_ctl(miragectl, args.library, "tap", device, 168, 285)
+            time.sleep(1.5)
+            take("tile-08-after-edit-exit")
+            run_ctl(miragectl, args.library, "swipe", device, 168, 420, 168, 60, 350)
+            time.sleep(1.2)
+            s_restored = take("tile-09-after-edit-restored")
+            restored_rgb = rgb_at(s_restored, 40, 360)
+            record["tile_after_edit_rgb"] = restored_rgb
+            if restored_rgb[2] < 180 or restored_rgb[2] <= restored_rgb[0] + 80:
+                raise RuntimeError(f"p67 LuminKit tile did not restore active state after Edit Mode exit (rgb={restored_rgb}, {s_restored})")
+            record["tile_walk"] = "passed"
+            record["tile_shots_dir"] = str(shots)
+        else:
+            record["status_final"] = drv("status")
+
         run_ctl(miragectl, args.library, "shutdown", device)
         time.sleep(2)
 
@@ -369,6 +460,16 @@ def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
             raise RuntimeError(f"Expected '{expected}' in demo_probe.txt, got: {probe!r}")
         if args.reverse_order and "WAITING_FOR_LUMINKIT" not in probe:
             raise RuntimeError(f"Expected WAITING_FOR_LUMINKIT before ready event in reverse order: {probe!r}")
+        if args.tile_walk:
+            for marker in (
+                "LIVE_TILES toggle=",
+                "TILE_CLICK key=demo_toggle state=1 rc=0",
+                "TILE_CLICK key=demo_toggle state=0 rc=0",
+                "TILE_LONG_PRESS key=demo_toggle state=1 open_rc=0",
+                "TILE_ACTION_CLICK key=demo_page open_rc=0",
+            ):
+                if marker not in probe:
+                    raise RuntimeError(f"Missing tile_walk probe marker '{marker}' in: {probe!r}")
         if "slot0=" not in record["status_final"] or "slot1=" not in record["status_final"]:
             raise RuntimeError(f"Missing active module slots in final status: {record['status_final']}")
 
@@ -529,6 +630,74 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
             record["ui_walk"] = "captured"
             record["ui_shots_dir"] = str(shots)
 
+        if args.tile_walk:
+            tshots = work / "tile-shots"
+            tshots.mkdir(parents=True, exist_ok=True)
+            sys.path.insert(0, str(canopus_root / "scripts/emu"))
+            from ui_pages import png_rows
+
+            def ttake(name):
+                p = tshots / f"{name}.png"
+                run_ctl(miragectl, args.library, "screenshot", device, p)
+                return p
+
+            def trgb(path, x, y):
+                rows, bpp = png_rows(path)
+                return list(rows[y][x * bpp:x * bpp + 3])
+
+            run_ctl(miragectl, args.library, "tap", device, 106, 20)
+            time.sleep(1.0)
+            run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
+            time.sleep(2.0)
+            for _ in range(3):
+                run_ctl(miragectl, args.library, "swipe", device, 106, 440, 106, 80, 300)
+                time.sleep(0.8)
+            ttake("tile-01-initial")
+
+            # 1. Single tap LK OFF at (106, 195) -> ON (blue #277AF7)
+            run_ctl(miragectl, args.library, "tap", device, 106, 195)
+            time.sleep(1.2)
+            s_on = ttake("tile-02-toggle-on")
+            on_rgb = trgb(s_on, 106, 160)
+            record["tile_on_rgb"] = on_rgb
+            if on_rgb[2] < 180 or on_rgb[2] <= on_rgb[0] + 80:
+                raise RuntimeError(f"q66 toggle tile did not turn blue on click (rgb={on_rgb}, {s_on})")
+
+            # 2. Single tap LK ON again -> OFF (dark #222222)
+            run_ctl(miragectl, args.library, "tap", device, 106, 195)
+            time.sleep(1.2)
+            s_off = ttake("tile-03-toggle-off")
+            off_rgb = trgb(s_off, 106, 160)
+            record["tile_off_rgb"] = off_rgb
+            if max(off_rgb) > 80:
+                raise RuntimeError(f"q66 toggle tile did not return dark on 2nd click (rgb={off_rgb}, {s_off})")
+
+            # 3. Tap ON again, then long press (106, 195) for 1200ms -> opens Flashlight page
+            run_ctl(miragectl, args.library, "tap", device, 106, 195)
+            time.sleep(1.0)
+            run_ctl(miragectl, args.library, "swipe", device, 106, 195, 106, 195, 1200)
+            time.sleep(1.8)
+            s_lp = ttake("tile-04-long-press-page")
+            lp_rgb = trgb(s_lp, 106, 260)
+            record["tile_long_press_rgb"] = lp_rgb
+            if min(lp_rgb) < 200:
+                raise RuntimeError(f"q66 long press did not open Flashlight page (rgb={lp_rgb}, {s_lp})")
+
+            # 4. Swipe right back to Control Center, then single tap LK Page (106, 345) -> opens Flashlight page
+            run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
+            time.sleep(1.8)
+            ttake("tile-05-back-to-cc")
+            run_ctl(miragectl, args.library, "tap", device, 106, 345)
+            time.sleep(1.8)
+            s_act = ttake("tile-06-action-click-page")
+            act_rgb = trgb(s_act, 106, 260)
+            record["tile_action_click_rgb"] = act_rgb
+            if min(act_rgb) < 200:
+                raise RuntimeError(f"q66 action tile click did not open Flashlight page (rgb={act_rgb}, {s_act})")
+
+            record["tile_walk"] = "passed"
+            record["tile_shots_dir"] = str(tshots)
+
         run_ctl(miragectl, args.library, "shutdown", device)
         time.sleep(2)
 
@@ -550,6 +719,16 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
             raise RuntimeError(f"Expected '{expected}' in demo_probe.txt, got: {probe!r}")
         if args.reverse_order and "WAITING_FOR_LUMINKIT" not in probe:
             raise RuntimeError(f"Expected WAITING_FOR_LUMINKIT before ready event: {probe!r}")
+        if args.tile_walk:
+            for marker in (
+                "LIVE_TILES toggle=",
+                "TILE_CLICK key=demo_toggle state=1 rc=0",
+                "TILE_CLICK key=demo_toggle state=0 rc=0",
+                "TILE_LONG_PRESS key=demo_toggle state=1 open_rc=0",
+                "TILE_ACTION_CLICK key=demo_page open_rc=0",
+            ):
+                if marker not in probe:
+                    raise RuntimeError(f"Missing tile_walk probe marker '{marker}' in: {probe!r}")
 
         record["status"] = "passed"
         print(f"PASS q66 {args.target} ({expected_mode}): {probe.strip()}")
@@ -578,6 +757,8 @@ def main():
                         help="Activate luminkit_demo BEFORE luminkit to test async luminkit/ready delivery")
     parser.add_argument("--ui-walk", action="store_true",
                         help="On q66, walk Canopus Manager -> luminkit -> LuminKit Settings and capture screenshots")
+    parser.add_argument("--tile-walk", action="store_true",
+                        help="Open Control Center and verify Quick Tile toggle, long-press page entry, and action-click page entry")
     parser.add_argument("--keep-device", action="store_true")
     args = parser.parse_args()
 

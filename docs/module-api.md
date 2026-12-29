@@ -130,16 +130,22 @@ Key rules:
 - `update_mask` selects numeric fields (`LUMINKIT_ISLAND_UPD_ACCENT`, `LUMINKIT_ISLAND_UPD_PROGRESS`, `LUMINKIT_ISLAND_UPD_TTL`).
 - Capacity: `LUMINKIT_MAX_ISLANDS` (8).
 
-### 4.4 Control Center Quick Tiles (`tile_*`)
+### 4.4 Control Center Quick Tiles (`tile_*`) & Page Navigation (`open_page`)
 
 - `luminkit_tile_register(&s_lk, &desc)` -> positive `tile_id` or negative error
 - `luminkit_tile_update(&s_lk, tile_id, &upd)` -> `LUMINKIT_OK` or negative error
 - `luminkit_tile_set_state(&s_lk, tile_id, new_state)` -> `LUMINKIT_OK` or negative error
 - `luminkit_tile_unregister(&s_lk, tile_id)` -> `LUMINKIT_OK` or negative error
+- `luminkit_open_page(&s_lk, app_id, page_id)` *(ABI 1.2)* -> `LUMINKIT_OK` or negative error
 
 Key rules:
 - States: `INACTIVE` (0), `ACTIVE` (1), `BUSY` (2), `UNAVAILABLE` (3).
 - Capacity: `LUMINKIT_MAX_TILES` (16).
+- Interaction patterns:
+  - **Quick Toggle**: use `LUMINKIT_TILE_KIND_TOGGLE` with `on_click` calling `luminkit_tile_set_state` / `luminkit_tile_update` (if `on_click == NULL`, LuminKit auto-toggles `INACTIVE <-> ACTIVE`).
+  - **Long Press to Enter Page**: set `LUMINKIT_TILE_FLAG_LONG_PRESS` and `on_long_press` calling `luminkit_open_page(&s_lk, app_id, page_id)` (where `app_id` can be a Canopus `ctx->launcher->register_app` module ID or a system app ID).
+  - **Single Click to Enter Page**: use `LUMINKIT_TILE_KIND_ACTION` with `on_click` calling `luminkit_open_page(&s_lk, app_id, page_id)`.
+- Callbacks execute on the LVGL UI thread; tiles in `LUMINKIT_TILE_STATE_UNAVAILABLE` ignore click and long-press events.
 
 ### 4.5 Owner Bulk Cleanup
 
@@ -151,8 +157,8 @@ Key rules:
 
 Callers that prefer not to retain a C vtable pointer (such as Rust modules without a C FFI wrapper) can publish a `struct luminkit_cmd_msg_v1` directly on `LUMINKIT_BUS_TOPIC_CMD` (`"luminkit/cmd"`). LuminKit executes the operation synchronously and stores the return code in `msg.reply->result`.
 
-As of **ABI 1.1**, all 15 service operations are supported over `luminkit/cmd`:
-`QUERY_CAPS` (1), `WIDGET_REG` (2), `WIDGET_UNREG` (3), `NOTIFY_POST` (4), `ISLAND_PUBLISH` (5), `ISLAND_DISMISS` (6), `TILE_REG` (7), `TILE_SET_STATE` (8), `TILE_UNREG` (9), `UNREG_OWNER` (10), `WIDGET_UPDATE` (11), `NOTIFY_CANCEL` (12), `NOTIFY_QUERY_QUOTA` (13), `ISLAND_UPDATE` (14), and `TILE_UPDATE` (15).
+As of **ABI 1.2**, all 16 service operations are supported over `luminkit/cmd`:
+`QUERY_CAPS` (1), `WIDGET_REG` (2), `WIDGET_UNREG` (3), `NOTIFY_POST` (4), `ISLAND_PUBLISH` (5), `ISLAND_DISMISS` (6), `TILE_REG` (7), `TILE_SET_STATE` (8), `TILE_UNREG` (9), `UNREG_OWNER` (10), `WIDGET_UPDATE` (11), `NOTIFY_CANCEL` (12), `NOTIFY_QUERY_QUOTA` (13), `ISLAND_UPDATE` (14), `TILE_UPDATE` (15), and `OPEN_PAGE` (16, with `struct luminkit_page_req_v1` in `in_data`).
 
 > **Reentrancy reminder**: Never publish on `luminkit/cmd` from inside a `ctx->bus` callback (such as `luminkit/ready`) — Canopus rejects recursive bus publishes with `CANOPUS_SVC_ERR_BUSY`. Use the direct `struct luminkit_service_v1 *` pointer carried in `luminkit/ready` instead.
 

@@ -79,6 +79,9 @@ struct luminkit_target_ops {
                                uint32_t new_state);
     int32_t (*tile_detach)(const struct canopus_context_v1 *ctx,
                            int32_t tile_id);
+    int32_t (*open_page)(const struct canopus_context_v1 *ctx,
+                         uint32_t app_id,
+                         uint32_t page_id);
 
     /* QuickApp Native Feature bridge hook (ADR-CAN-014 where supported). */
     int32_t (*quickapp_probe)(const struct canopus_context_v1 *ctx,
@@ -130,6 +133,9 @@ int32_t luminkit_stub_tile_state_sync(const struct canopus_context_v1 *ctx,
                                       uint32_t new_state);
 int32_t luminkit_stub_tile_detach(const struct canopus_context_v1 *ctx,
                                   int32_t tile_id);
+int32_t luminkit_stub_open_page(const struct canopus_context_v1 *ctx,
+                                uint32_t app_id,
+                                uint32_t page_id);
 
 #ifdef __cplusplus
 }

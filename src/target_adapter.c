@@ -137,6 +137,16 @@ int32_t luminkit_stub_tile_detach(const struct canopus_context_v1 *ctx,
     return LUMINKIT_ERR_NOT_IMPLEMENTED;
 }
 
+int32_t luminkit_stub_open_page(const struct canopus_context_v1 *ctx,
+                                uint32_t app_id,
+                                uint32_t page_id)
+{
+    (void)ctx;
+    (void)app_id;
+    (void)page_id;
+    return LUMINKIT_ERR_NOT_IMPLEMENTED;
+}
+
 /* Compile-time target adapter inclusion keeps Canopus.toml source list unified
  * across all exact firmware targets while isolating firmware-specific code. */
 #if defined(LUMINKIT_TARGET_P67_043) && LUMINKIT_TARGET_P67_043
@@ -181,6 +191,7 @@ static const struct luminkit_target_adapter s_host_default_adapter = {
         luminkit_stub_tile_refresh,
         luminkit_stub_tile_state_sync,
         luminkit_stub_tile_detach,
+        luminkit_stub_open_page,
         0,
         0,
     },

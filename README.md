@@ -5,7 +5,7 @@
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Canopus ABI](https://img.shields.io/badge/Canopus_ABI-2-brightgreen.svg)](Canopus.toml)
-[![LuminKit ABI](https://img.shields.io/badge/LuminKit_ABI-1.1-informational.svg)](include/luminkit_abi.h)
+[![LuminKit ABI](https://img.shields.io/badge/LuminKit_ABI-1.2-informational.svg)](include/luminkit_abi.h)
 
 ---
 
@@ -20,7 +20,7 @@
   1. **小组件 (`widget`)**：注册 / 更新 / 注销小组件槽位与事件回调
   2. **通知 (`notification`)**：发送 / 标签替换 / 取消 / 配额查询（当前已接入 Canopus `ctx->notify` 基础桥接）
   3. **超级岛通知 (`super_island`)**：发布 / 更新进度与配色 / 关闭实时胶囊
-  4. **控制中心快捷按钮 (`quick_tile`)**：注册 / 更新 / 状态同步 / 注销快捷开关
+  4. **控制中心快捷按钮 (`quick_tile`)**：注册 / 更新 / 状态同步 / 注销快捷开关，支持单击开关切换、长按进入页面、单击直接进入页面（`luminkit_open_page`）
 
 ---
 
@@ -61,9 +61,9 @@
 
 | 设备型号 | 代号 | Canopus Target ID | 状态 | 小组件 | 通知 | 超级岛 | 快捷按钮 | 快应用桥接 |
 |---|---|---|---|---|---|---|---|---|
-| **Xiaomi Band 10 Pro** | `p67` | [`xiaomi-band-10-pro-3.101.043`](targets/xiaomi-band-10-pro-3.101.043/README.md) | Mirage 通过 (`8/8` 正/逆序)，实机 `NOT_PROBED` | 桩实现(接口就绪) | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | 桩实现(接口就绪) | 已探测 `ADR-CAN-014`（待绑定 Feature 描述） |
-| **Xiaomi Band 11 (CN/NFC/TC)** | `q66` | [`xiaomi-band-11-4.100.211`](targets/xiaomi-band-11-4.100.211/README.md) | Mirage 通过 (`8/8` 逆序)，实机 `NOT_PROBED` | 桩实现(接口就绪) | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | 桩实现(接口就绪) | 待上游 Canopus 支持 q66 `ADR-CAN-014` |
-| **Xiaomi Band 11 (q66ys)** | `q66` | [`xiaomi-band-11-4.100.230`](targets/xiaomi-band-11-4.100.230/README.md) | Mirage 通过 (`8/8` + Manager UI 实测)，实机 `NOT_PROBED` | 桩实现(接口就绪) | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | 桩实现(接口就绪) | 待上游 Canopus 支持 q66 `ADR-CAN-014` |
+| **Xiaomi Band 10 Pro** | `p67` | [`xiaomi-band-10-pro-3.101.043`](targets/xiaomi-band-10-pro-3.101.043/README.md) | Mirage 通过 (`8/8` + 控制中心快捷按钮实测)，实机 `NOT_PROBED` | 桩实现(接口就绪) | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | **原生注入 (Mirage 实测)** | 已探测 `ADR-CAN-014`（待绑定 Feature 描述） |
+| **Xiaomi Band 11 (CN/NFC/TC)** | `q66` | [`xiaomi-band-11-4.100.211`](targets/xiaomi-band-11-4.100.211/README.md) | Mirage 通过 (`8/8` + 控制中心快捷按钮实测)，实机 `NOT_PROBED` | 桩实现(接口就绪) | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | **原生注入 (Mirage 实测)** | 待上游 Canopus 支持 q66 `ADR-CAN-014` |
+| **Xiaomi Band 11 (q66ys)** | `q66` | [`xiaomi-band-11-4.100.230`](targets/xiaomi-band-11-4.100.230/README.md) | Mirage 通过 (`8/8` + Manager UI + 快捷按钮实测)，实机 `NOT_PROBED` | 桩实现(接口就绪) | 基础桥接 (`ctx->notify`) | 桩实现(接口就绪) | **原生注入 (Mirage 实测)** | 待上游 Canopus 支持 q66 `ADR-CAN-014` |
 
 > **说明**：各固件目标使用精确 AP SHA-256 钉死与独立目标适配层，未实现的固件注入后端默认 fail-closed 返回 `LUMINKIT_ERR_NOT_IMPLEMENTED`，绝不猜测或越界调用未验证地址。Mirage 验收结果仅代表模拟器级证据，不等同于真机验收。
 
@@ -92,14 +92,14 @@ CANOPUS_ROOT=/Volumes/Yulimfish/Projects/Canopus sh scripts/package.sh --with-de
 ### 3. 基于真实 Mirage 模拟器运行端到端验证
 
 ```sh
-# p67 (Xiaomi Band 10 Pro 3.101.043)
-python3 -u scripts/test-mirage.py 043
+# p67 (Xiaomi Band 10 Pro 3.101.043) — 含控制中心快捷按钮交互验证
+python3 -u scripts/test-mirage.py 043 --tile-walk
 
-# q66 (Xiaomi Band 11 4.100.211)
-python3 -u scripts/test-mirage.py 211
+# q66 (Xiaomi Band 11 4.100.211) — 含控制中心快捷按钮交互验证
+python3 -u scripts/test-mirage.py 211 --tile-walk
 
-# q66ys (Xiaomi Band 11 4.100.230)
-python3 -u scripts/test-mirage.py 230
+# q66ys (Xiaomi Band 11 4.100.230) — 含控制中心快捷按钮交互验证
+python3 -u scripts/test-mirage.py 230 --tile-walk
 ```
 
 详细固件下载、导入与模拟器调试流程见 [`docs/mirage-testing.md`](docs/mirage-testing.md)。
@@ -115,15 +115,6 @@ python3 -u scripts/test-mirage.py 230
 - 📱 **[快应用接口规范 (`docs/quickapp-api.md`)](docs/quickapp-api.md)** — `@app-module/luminkit` JS Feature 协议与错误码
 - 🎯 **[目标固件适配指南 (`docs/target-adaptation.md`)](docs/target-adaptation.md)** — 新增目标固件与落地真实固件注入后端的步骤
 - 🧪 **[Mirage 模拟器测试指南 (`docs/mirage-testing.md`)](docs/mirage-testing.md)** — 固件下载、外置盘隔离与端到端脚本
-
----
-
-## 参考项目
-
-- [AstralSightStudios/Canopus](https://github.com/AstralSightStudios/Canopus)
-- [AstralSightStudios/Canopus-Module-Corona](https://github.com/AstralSightStudios/Canopus-Module-Corona)
-- [AstralSightStudios/Canopus-Module-Data-Quota-Lift](https://github.com/AstralSightStudios/Canopus-Module-Data-Quota-Lift)
-- [AstralSightStudios/Canopus-Module-ReFetch](https://github.com/AstralSightStudios/Canopus-Module-ReFetch)
 
 ---
 

@@ -18,8 +18,16 @@
 | Widgets (`widget`) | `LUMINKIT_BACKEND_STUB` | Slot registry & ABI ready; firmware hook pending (`LUMINKIT_ERR_NOT_IMPLEMENTED`) |
 | Notifications (`notification`) | `LUMINKIT_BACKEND_BASELINE` | Delegated to Canopus `ctx->notify` (`FW_NOTIFICATION_INSERT`); rich cancel stubbed |
 | Super Island (`super_island`) | `LUMINKIT_BACKEND_STUB` | Slot registry & ABI ready; firmware hook pending (`LUMINKIT_ERR_NOT_IMPLEMENTED`) |
-| Control Center Quick Tiles (`quick_tile`) | `LUMINKIT_BACKEND_STUB` | Slot registry & ABI ready; firmware hook pending (`LUMINKIT_ERR_NOT_IMPLEMENTED`) |
+| Control Center Quick Tiles (`quick_tile`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 11 Control Center injection (`s_ctrl_ctx @ 0x200C5C2C` -> `tile_btns[0] + 0x54` -> `parent + 0x04`), supports toggle ON/OFF, long-press page entry, and single-click page entry (`FW_ACTIVITY_NAVIGATE`) |
 | QuickApp Bridge (`@app-module/luminkit`) | `LUMINKIT_BACKEND_UNSUPPORTED` | Upstream Canopus ADR-CAN-014 (`CANOPUS_SVC_QUICKAPP`) is not yet implemented for Band 11 (`q66`) |
+
+## Recovered Firmware Anchors (Pinned AP SHA-256 `88b17bc5...`)
+
+- `control_center_create`: `0x0C54EE7C` (Thumb)
+- `s_ctrl_ctx` SRAM slot: `0x200C5C2C` (`struct ctrl_ctx *`, `0x88` bytes)
+  - `+0x54`: `lv_obj_t *tile_btns[0]` (`100x100` circular quick tile)
+  - `*(void **)(tile_btns[0] + 0x04)`: `lv_obj_t *tiles_cont` (`212px` flex-column container)
+- LVGL & Activity entry points: sourced exclusively from Canopus target pack `canopus_band11_addresses.h` (`FW_LV_OBJECT_CREATE`, `FW_LV_OBJECT_REMOVE_STYLES`, `FW_LV_OBJECT_SET_SIZE`, `FW_LV_ALIGN_TO`, `FW_LV_OBJECT_ADD_FLAG`, `FW_LV_OBJECT_CLEAR_FLAG`, `FW_LV_OBJECT_DELETE`, `FW_UI_STYLE_SET`, `FW_LV_EVENT_ADD`, `FW_LV_LABEL_CREATE`, `FW_LV_LABEL_SET_TEXT`, `FW_LV_LABEL_LONG_MODE`, `FW_LVX_STYLE_APPLY`, `FW_STYLE_MISANS_MEDIUM_24`, `FW_LV_IMAGE_CREATE`, `FW_LV_IMAGE_SET_SRC`, `FW_UI_UPDATE_LAYOUT`, `FW_ACTIVITY_NAVIGATE`).
 
 ## Build & Verify
 
@@ -30,9 +38,12 @@ CANOPUS_ROOT=/Volumes/Yulimfish/Projects/Canopus sh scripts/build.sh xiaomi-band
 ## Mirage Emulator Verification Record (Emulator-Level Evidence Only)
 
 - **Firmware Imported**: `miwear.watch.q66nfc_v4.100.211_full_ccb3eabf` (external drive library `/Volumes/Yulimfish/tmp/luminkit-mirage-library`)
-- **Command**: `python3 -u scripts/test-mirage.py 211 --reverse-order`
+- **Commands**:
+  - `python3 -u scripts/test-mirage.py 211 --reverse-order`
+  - `python3 -u scripts/test-mirage.py 211 --tile-walk`
 - **Result**: **PASS**
   - `bootstrap-result.txt`: `target=xiaomi-band-11-4.100.211`, `result=0`, `exec_ok=true`
   - Delivered `luminkit-0.1.0.canopus` and `luminkit_demo-0.1.0.canopus` over real AstroBox encrypted CPC2 Layer 2 (`install kind=canopus`)
-  - Activated `luminkit_demo` before `luminkit`: `demo_probe.txt` recorded `WAITING_FOR_LUMINKIT` followed by `PASS 8/8 mode=ready target=xiaomi-band-11-4.100.211 gen=1`
-- **Boundary**: Verified Band 11 production installer bootstrap, encrypted CPC2 L2 package delivery, custom ELF32 loading within section budget, reverse-order `luminkit/ready` activation, capability query, fail-closed stubbing, 4-domain dry-run lifecycles, and `unregister_owner`. Physical device verification remains `NOT_PROBED`.
+  - Reverse-order run: `WAITING_FOR_LUMINKIT` -> `PASS 8/8 mode=ready target=xiaomi-band-11-4.100.211 gen=1`
+  - **Control Center Quick Tile Walk (`--tile-walk`)**: Verified native rendering of `LK OFF` (`demo_toggle`) and `LK Page` (`demo_page`) directly below stock `设置` in Band 11 Control Center, single-click toggle `OFF -> ON (#277AF7 blue, centered ON badge) -> OFF`, long-press page entry (`TILE_LONG_PRESS key=demo_toggle state=1 open_rc=0`, Flashlight page opened), and single-click action page entry (`TILE_ACTION_CLICK key=demo_page open_rc=0`, Flashlight page opened). Evidence: `/Volumes/Yulimfish/tmp/luminkit-emu/wave1-211-final/run.json`.
+- **Boundary**: Emulator-level evidence only; physical device verification remains `NOT_PROBED`.

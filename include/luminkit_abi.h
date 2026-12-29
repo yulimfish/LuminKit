@@ -28,7 +28,7 @@ extern "C" {
 /* -------------------------------------------------------------------------- */
 
 #define LUMINKIT_ABI_MAJOR 1u
-#define LUMINKIT_ABI_MINOR 1u
+#define LUMINKIT_ABI_MINOR 2u
 
 #define LUMINKIT_MAGIC_SERVICE  UINT32_C(0x314B4D4C) /* "LMK1" */
 #define LUMINKIT_MAGIC_DISCOVER UINT32_C(0x444B4D4C) /* "LMKD" */
@@ -386,6 +386,18 @@ struct luminkit_service_v1 {
 
     /* Bulk cleanup helper for consumer module deactivation */
     int32_t (*unregister_owner)(uint32_t expected_gen, const char *owner_id);
+
+    /* Added in ABI 1.2: open a firmware or Canopus module app page (e.g. from
+     * a Quick Tile on_click or on_long_press callback). */
+    int32_t (*open_page)(uint32_t expected_gen,
+                         uint32_t app_id,
+                         uint32_t page_id);
+};
+
+struct luminkit_page_req_v1 {
+    uint32_t struct_size;
+    uint32_t app_id;  /* 16-bit firmware or Canopus launcher app ID */
+    uint32_t page_id; /* 16-bit page ID (0 for root page) */
 };
 
 /* -------------------------------------------------------------------------- */
@@ -447,6 +459,8 @@ enum luminkit_cmd_op {
     LUMINKIT_CMD_NOTIFY_QUERY_QUOTA = 13u,
     LUMINKIT_CMD_ISLAND_UPDATE      = 14u,
     LUMINKIT_CMD_TILE_UPDATE        = 15u,
+    /* Added in ABI 1.2 */
+    LUMINKIT_CMD_OPEN_PAGE          = 16u,
 };
 
 struct luminkit_cmd_reply_v1 {

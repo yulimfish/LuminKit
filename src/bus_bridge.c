@@ -144,6 +144,16 @@ static void on_cmd(const struct canopus_context_v1 *ctx,
         rc = svc->tile_update(gen, msg->handle_id,
                               (const struct luminkit_tile_update_v1 *)msg->in_data);
         break;
+    case LUMINKIT_CMD_OPEN_PAGE: {
+        const struct luminkit_page_req_v1 *preq =
+            (const struct luminkit_page_req_v1 *)msg->in_data;
+        if (preq == 0 || preq->struct_size < sizeof(*preq)) {
+            rc = LUMINKIT_ERR_ARGUMENT;
+        } else {
+            rc = svc->open_page(gen, preq->app_id, preq->page_id);
+        }
+        break;
+    }
     default:
         rc = LUMINKIT_ERR_ARGUMENT;
         break;

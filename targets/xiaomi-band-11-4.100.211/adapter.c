@@ -1,11 +1,18 @@
 /*
  * targets/xiaomi-band-11-4.100.211/adapter.c
  *
- * Exact firmware target adapter for Xiaomi Band 11 (q66 CN/NFC/TC) 4.100.211.
+ * Exact firmware target adapter for Xiaomi Band 11 (q66nfc) 4.100.211.
  * Pinned AP SHA-256: 88b17bc5b6f7942985b59421ff0521ca37d14d51b388f0d8ad1ec2932e61126b
  * Loader: Canopus staged custom ELF32 loader (CANOPUS_SUP_CUSTOM_LOADER = 1).
+ *
+ * Control Center SRAM anchor (recovered from control_center_create @ 0x0C54EE7C):
+ *   - Q66_CTRL_CTX_ADDR = 0x200C5C2C (struct ctrl_ctx *s_ctrl_ctx)
  */
+#include "canopus_band11_addresses.h"
 #include "luminkit_target.h"
+
+#define Q66_CTRL_CTX_ADDR UINT32_C(0x200C5C2C)
+#include "../common/q66_quick_tile.inc"
 
 static int32_t q66_211_quickapp_probe(const struct canopus_context_v1 *ctx,
                                       uint8_t *out_backend_state)
@@ -34,20 +41,20 @@ static const struct luminkit_target_adapter s_q66_211_adapter = {
     {
         "xiaomi-band-11-4.100.211",
         "q66",
-        "Xiaomi Band 11",
+        "Xiaomi Band 11 (q66nfc)",
         "4.100.211",
         "88b17bc5b6f7942985b59421ff0521ca37d14d51b388f0d8ad1ec2932e61126b",
         LUMINKIT_BACKEND_STUB,        /* widget: API ready, firmware hook pending */
         LUMINKIT_BACKEND_BASELINE,    /* notification: Canopus ctx->notify baseline */
         LUMINKIT_BACKEND_STUB,        /* super_island: API ready, firmware hook pending */
-        LUMINKIT_BACKEND_STUB,        /* quick_tile: API ready, firmware hook pending */
+        LUMINKIT_BACKEND_NATIVE,      /* quick_tile: native q66 Control Center backend */
         LUMINKIT_BACKEND_UNSUPPORTED, /* quickapp: pending Canopus ADR-CAN-014 q66 */
         {0u, 0u, 0u},
     },
     {
         0, /* on_prepare */
-        0, /* on_activate */
-        0, /* on_deactivate */
+        q66_tile_on_activate,
+        q66_tile_on_deactivate,
         luminkit_stub_widget_attach,
         luminkit_stub_widget_refresh,
         luminkit_stub_widget_detach,
@@ -56,10 +63,11 @@ static const struct luminkit_target_adapter s_q66_211_adapter = {
         luminkit_stub_island_attach,
         luminkit_stub_island_refresh,
         luminkit_stub_island_detach,
-        luminkit_stub_tile_attach,
-        luminkit_stub_tile_refresh,
-        luminkit_stub_tile_state_sync,
-        luminkit_stub_tile_detach,
+        q66_tile_attach,
+        q66_tile_refresh,
+        q66_tile_state_sync,
+        q66_tile_detach,
+        q66_open_page,
         q66_211_quickapp_probe,
         q66_211_quickapp_bind,
     },

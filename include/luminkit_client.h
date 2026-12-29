@@ -253,6 +253,22 @@ static inline int32_t luminkit_unregister_owner(
     return client->service->unregister_owner(client->generation, owner_id);
 }
 
+static inline int32_t luminkit_open_page(
+    const struct luminkit_client *client,
+    uint32_t app_id,
+    uint32_t page_id)
+{
+    if (!luminkit_client_is_bound(client)) {
+        return LUMINKIT_ERR_STATE;
+    }
+    if (client->service->abi_minor < 2u ||
+        client->service->struct_size < sizeof(struct luminkit_service_v1) ||
+        client->service->open_page == 0) {
+        return LUMINKIT_ERR_UNSUPPORTED;
+    }
+    return client->service->open_page(client->generation, app_id, page_id);
+}
+
 #ifdef __cplusplus
 }
 #endif

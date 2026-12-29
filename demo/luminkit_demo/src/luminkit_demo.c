@@ -19,12 +19,20 @@
 #endif
 
 static struct luminkit_client s_client;
+static const struct canopus_context_v1 *s_ctx = 0;
 static int32_t s_ready_sub = -1;
 static int32_t s_stop_sub = -1;
+static int32_t s_toggle_tile_id = 0;
+static int32_t s_action_tile_id = 0;
 static uint32_t s_runs = 0u;
 static uint32_t s_passed_checks = 0u;
 static uint32_t s_total_checks = 0u;
 static int32_t s_last_rc = 0;
+
+/* Stock com.xiaomi.miwear.flashlight app_id=0x1A, page_id=0 (verified identical
+ * across p67 3.101.043, q66 4.100.211, and q66 4.100.230). */
+#define DEMO_TARGET_PAGE_APP_ID  UINT32_C(0x001A)
+#define DEMO_TARGET_PAGE_PAGE_ID UINT32_C(0x0000)
 
 static void append_str(char *buf, uint32_t *pos, uint32_t cap, const char *s)
 {
@@ -66,6 +74,116 @@ static void write_probe(const struct canopus_context_v1 *ctx, const char *line)
     if (fd < 0) return;
     (void)ctx->fs->write(ctx, fd, line, len);
     (void)ctx->fs->close(ctx, fd);
+}
+
+static void on_demo_toggle_click(int32_t tile_id, uint32_t current_state, void *user_data)
+{
+    struct luminkit_tile_update_v1 upd;
+    uint32_t next_state = (current_state == LUMINKIT_TILE_STATE_ACTIVE)
+        ? LUMINKIT_TILE_STATE_INACTIVE
+        : LUMINKIT_TILE_STATE_ACTIVE;
+    int32_t rc;
+    char line[128];
+    uint32_t pos = 0u;
+    (void)user_data;
+
+    canopus_memset(&upd, 0, sizeof(upd));
+    upd.struct_size = sizeof(upd);
+    upd.label = (next_state == LUMINKIT_TILE_STATE_ACTIVE) ? "LK ON" : "LK OFF";
+    upd.subtitle = (next_state == LUMINKIT_TILE_STATE_ACTIVE) ? "Active" : "Hold:Page";
+    upd.state = next_state;
+    upd.has_state = 1u;
+    rc = luminkit_tile_update(&s_client, tile_id, &upd);
+
+    line[0] = '\0';
+    append_str(line, &pos, sizeof(line), "TILE_CLICK key=demo_toggle state=");
+    append_u32(line, &pos, sizeof(line), next_state);
+    append_str(line, &pos, sizeof(line), " rc=");
+    append_u32(line, &pos, sizeof(line), rc == 0 ? 0u : 1u);
+    append_str(line, &pos, sizeof(line), "\n");
+    write_probe(s_ctx, line);
+}
+
+static void on_demo_toggle_long_press(int32_t tile_id, uint32_t current_state, void *user_data)
+{
+    int32_t rc;
+    char line[128];
+    uint32_t pos = 0u;
+    (void)tile_id;
+    (void)user_data;
+
+    rc = luminkit_open_page(&s_client, DEMO_TARGET_PAGE_APP_ID, DEMO_TARGET_PAGE_PAGE_ID);
+
+    line[0] = '\0';
+    append_str(line, &pos, sizeof(line), "TILE_LONG_PRESS key=demo_toggle state=");
+    append_u32(line, &pos, sizeof(line), current_state);
+    append_str(line, &pos, sizeof(line), " open_rc=");
+    append_u32(line, &pos, sizeof(line), rc == 0 ? 0u : 1u);
+    append_str(line, &pos, sizeof(line), "\n");
+    write_probe(s_ctx, line);
+}
+
+static void on_demo_action_click(int32_t tile_id, uint32_t current_state, void *user_data)
+{
+    int32_t rc;
+    char line[128];
+    uint32_t pos = 0u;
+    (void)tile_id;
+    (void)current_state;
+    (void)user_data;
+
+    rc = luminkit_open_page(&s_client, DEMO_TARGET_PAGE_APP_ID, DEMO_TARGET_PAGE_PAGE_ID);
+
+    line[0] = '\0';
+    append_str(line, &pos, sizeof(line), "TILE_ACTION_CLICK key=demo_page open_rc=");
+    append_u32(line, &pos, sizeof(line), rc == 0 ? 0u : 1u);
+    append_str(line, &pos, sizeof(line), "\n");
+    write_probe(s_ctx, line);
+}
+
+static void register_live_tiles(const struct canopus_context_v1 *ctx,
+                                const struct luminkit_capabilities_v1 *caps)
+{
+    struct luminkit_tile_desc_v1 tdesc;
+    char line[128];
+    uint32_t pos = 0u;
+
+    if (caps == 0 || caps->tile_backend != LUMINKIT_BACKEND_NATIVE) {
+        return;
+    }
+
+    canopus_memset(&tdesc, 0, sizeof(tdesc));
+    tdesc.struct_size = sizeof(tdesc);
+    tdesc.owner_id = DEMO_MODULE_ID;
+    tdesc.tile_key = "demo_toggle";
+    tdesc.label = "LK OFF";
+    tdesc.subtitle = "Hold:Page";
+    tdesc.tile_kind = LUMINKIT_TILE_KIND_TOGGLE;
+    tdesc.initial_state = LUMINKIT_TILE_STATE_INACTIVE;
+    tdesc.flags = LUMINKIT_TILE_FLAG_LONG_PRESS;
+    tdesc.on_click = on_demo_toggle_click;
+    tdesc.on_long_press = on_demo_toggle_long_press;
+    s_toggle_tile_id = luminkit_tile_register(&s_client, &tdesc);
+
+    canopus_memset(&tdesc, 0, sizeof(tdesc));
+    tdesc.struct_size = sizeof(tdesc);
+    tdesc.owner_id = DEMO_MODULE_ID;
+    tdesc.tile_key = "demo_page";
+    tdesc.label = "LK Page";
+    tdesc.subtitle = "Tap:Open";
+    tdesc.tile_kind = LUMINKIT_TILE_KIND_ACTION;
+    tdesc.initial_state = LUMINKIT_TILE_STATE_INACTIVE;
+    tdesc.flags = 0u;
+    tdesc.on_click = on_demo_action_click;
+    s_action_tile_id = luminkit_tile_register(&s_client, &tdesc);
+
+    line[0] = '\0';
+    append_str(line, &pos, sizeof(line), "LIVE_TILES toggle=");
+    append_u32(line, &pos, sizeof(line), s_toggle_tile_id > 0 ? (uint32_t)s_toggle_tile_id : 0u);
+    append_str(line, &pos, sizeof(line), " action=");
+    append_u32(line, &pos, sizeof(line), s_action_tile_id > 0 ? (uint32_t)s_action_tile_id : 0u);
+    append_str(line, &pos, sizeof(line), "\n");
+    write_probe(ctx, line);
 }
 
 static void run_smoke_suite(const struct canopus_context_v1 *ctx, int allow_bus_publish)
@@ -280,6 +398,8 @@ static void run_smoke_suite(const struct canopus_context_v1 *ctx, int allow_bus_
     append_u32(report, &pos, sizeof(report), caps.generation);
     append_str(report, &pos, sizeof(report), "\n");
     write_probe(ctx, report);
+
+    register_live_tiles(ctx, &caps);
 }
 
 static void on_luminkit_ready(const struct canopus_context_v1 *ctx,
@@ -317,6 +437,9 @@ static int32_t demo_prepare(const struct canopus_context_v1 *ctx)
 
 static int32_t demo_activate(const struct canopus_context_v1 *ctx)
 {
+    s_ctx = ctx;
+    s_toggle_tile_id = 0;
+    s_action_tile_id = 0;
     luminkit_client_reset(&s_client);
     s_passed_checks = 0u;
     s_total_checks = 0u;
@@ -350,6 +473,9 @@ static int32_t demo_deactivate(const struct canopus_context_v1 *ctx)
     }
     s_stop_sub = -1;
     s_ready_sub = -1;
+    s_toggle_tile_id = 0;
+    s_action_tile_id = 0;
+    s_ctx = 0;
     luminkit_client_reset(&s_client);
     return 0;
 }

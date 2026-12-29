@@ -1013,6 +1013,23 @@ static int32_t svc_unregister_owner(uint32_t expected_gen, const char *owner_id)
     return removed;
 }
 
+static int32_t svc_open_page(uint32_t expected_gen,
+                             uint32_t app_id,
+                             uint32_t page_id)
+{
+    int32_t rc = check_active_gen(expected_gen);
+    if (rc != LUMINKIT_OK) return rc;
+    if (app_id == 0u || app_id > 0xFFFFu || page_id > 0xFFFFu) {
+        return LUMINKIT_ERR_ARGUMENT;
+    }
+    if (s_core.adapter == 0 || s_core.adapter->ops.open_page == 0) {
+        return LUMINKIT_ERR_NOT_IMPLEMENTED;
+    }
+    rc = s_core.adapter->ops.open_page(s_core.ctx, app_id, page_id);
+    if (rc != LUMINKIT_OK) s_core.last_error = rc;
+    return rc;
+}
+
 static struct luminkit_service_v1 s_service = {
     LUMINKIT_MAGIC_SERVICE,
     sizeof(struct luminkit_service_v1),
@@ -1034,6 +1051,7 @@ static struct luminkit_service_v1 s_service = {
     svc_tile_set_state,
     svc_tile_unregister,
     svc_unregister_owner,
+    svc_open_page,
 };
 
 /* -------------------------------------------------------------------------- */
@@ -1200,6 +1218,93 @@ uint32_t luminkit_core_generation(void)
 int luminkit_core_is_active(void)
 {
     return s_core.active != 0u;
+}
+
+int luminkit_core_tile_enabled(void)
+{
+    return s_core.active != 0u && s_core.cfg.tile_enabled != 0u;
+}
+
+static void core_haptic_tap(uint32_t duration_ms)
+{
+    if (s_core.ctx != 0 &&
+        canopus_services_has(s_core.ctx, CANOPUS_SVC_HAPTICS, 1) &&
+        s_core.ctx->haptics != 0 &&
+        s_core.ctx->haptics->vibrate != 0) {
+        (void)s_core.ctx->haptics->vibrate(s_core.ctx, duration_ms);
+    }
+}
+
+int32_t luminkit_core_dispatch_tile_click(int32_t tile_id)
+{
+    uint32_t i;
+    luminkit_tile_click_cb_t cb = 0;
+    void *user_data = 0;
+    uint32_t state = 0u;
+    uint32_t kind = 0u;
+    int found = 0;
+
+    if (!s_core.active) return LUMINKIT_ERR_STATE;
+    if (!s_core.cfg.tile_enabled) return LUMINKIT_ERR_DISABLED;
+    if (tile_id <= 0) return LUMINKIT_ERR_ARGUMENT;
+
+    for (i = 0u; i < LUMINKIT_MAX_TILES; i++) {
+        if (s_core.tiles[i].used && !s_core.tiles[i].dry_run &&
+            s_core.tiles[i].id == tile_id) {
+            cb = s_core.tiles[i].on_click;
+            user_data = s_core.tiles[i].user_data;
+            state = s_core.tiles[i].state;
+            kind = s_core.tiles[i].tile_kind;
+            found = 1;
+            break;
+        }
+    }
+    if (!found) return LUMINKIT_ERR_NOTFOUND;
+    if (state == LUMINKIT_TILE_STATE_UNAVAILABLE) return LUMINKIT_ERR_STATE;
+
+    core_haptic_tap(20u);
+    if (cb != 0) {
+        cb(tile_id, state, user_data);
+        return LUMINKIT_OK;
+    }
+    if (kind == LUMINKIT_TILE_KIND_TOGGLE) {
+        uint32_t next_state = (state == LUMINKIT_TILE_STATE_ACTIVE)
+            ? LUMINKIT_TILE_STATE_INACTIVE
+            : LUMINKIT_TILE_STATE_ACTIVE;
+        return svc_tile_set_state(s_core.generation, tile_id, next_state);
+    }
+    return LUMINKIT_OK;
+}
+
+int32_t luminkit_core_dispatch_tile_long_press(int32_t tile_id)
+{
+    uint32_t i;
+    luminkit_tile_click_cb_t cb = 0;
+    void *user_data = 0;
+    uint32_t state = 0u;
+    int found = 0;
+
+    if (!s_core.active) return LUMINKIT_ERR_STATE;
+    if (!s_core.cfg.tile_enabled) return LUMINKIT_ERR_DISABLED;
+    if (tile_id <= 0) return LUMINKIT_ERR_ARGUMENT;
+
+    for (i = 0u; i < LUMINKIT_MAX_TILES; i++) {
+        if (s_core.tiles[i].used && !s_core.tiles[i].dry_run &&
+            s_core.tiles[i].id == tile_id) {
+            cb = s_core.tiles[i].on_long_press;
+            user_data = s_core.tiles[i].user_data;
+            state = s_core.tiles[i].state;
+            found = 1;
+            break;
+        }
+    }
+    if (!found) return LUMINKIT_ERR_NOTFOUND;
+    if (state == LUMINKIT_TILE_STATE_UNAVAILABLE) return LUMINKIT_ERR_STATE;
+    if (cb == 0) return LUMINKIT_ERR_UNSUPPORTED;
+
+    core_haptic_tap(35u);
+    cb(tile_id, state, user_data);
+    return LUMINKIT_OK;
 }
 
 void luminkit_core_get_config(struct luminkit_config *out_cfg)

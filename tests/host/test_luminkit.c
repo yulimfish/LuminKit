@@ -962,6 +962,200 @@ static void test_manager_ui_kv_and_status_record(void)
     assert(desc->deactivate(&ctx) == LUMINKIT_OK);
 }
 
+static struct {
+    int attach_calls;
+    int refresh_calls;
+    int state_sync_calls;
+    int detach_calls;
+    int open_page_calls;
+    uint32_t last_state;
+    uint32_t last_app_id;
+    uint32_t last_page_id;
+    int click_cb_calls;
+    int long_press_cb_calls;
+    uint32_t cb_seen_state;
+} T;
+
+static int32_t mock_tile_attach(const struct canopus_context_v1 *ctx,
+                                int32_t tile_id,
+                                const struct luminkit_tile_desc_v1 *desc)
+{
+    (void)ctx; (void)tile_id; (void)desc;
+    T.attach_calls++;
+    T.last_state = desc->initial_state;
+    return LUMINKIT_OK;
+}
+
+static int32_t mock_tile_refresh(const struct canopus_context_v1 *ctx,
+                                 int32_t tile_id,
+                                 const struct luminkit_tile_update_v1 *upd)
+{
+    (void)ctx; (void)tile_id;
+    T.refresh_calls++;
+    if (upd->has_state) T.last_state = upd->state;
+    return LUMINKIT_OK;
+}
+
+static int32_t mock_tile_state_sync(const struct canopus_context_v1 *ctx,
+                                    int32_t tile_id,
+                                    uint32_t new_state)
+{
+    (void)ctx; (void)tile_id;
+    T.state_sync_calls++;
+    T.last_state = new_state;
+    return LUMINKIT_OK;
+}
+
+static int32_t mock_tile_detach(const struct canopus_context_v1 *ctx,
+                                int32_t tile_id)
+{
+    (void)ctx; (void)tile_id;
+    T.detach_calls++;
+    return LUMINKIT_OK;
+}
+
+static int32_t mock_open_page(const struct canopus_context_v1 *ctx,
+                              uint32_t app_id,
+                              uint32_t page_id)
+{
+    (void)ctx;
+    T.open_page_calls++;
+    T.last_app_id = app_id;
+    T.last_page_id = page_id;
+    return LUMINKIT_OK;
+}
+
+static void on_test_tile_click(int32_t tile_id, uint32_t state, void *ud)
+{
+    struct luminkit_client *client = (struct luminkit_client *)ud;
+    T.click_cb_calls++;
+    T.cb_seen_state = state;
+    assert(luminkit_tile_set_state(client, tile_id,
+           state == LUMINKIT_TILE_STATE_ACTIVE ? LUMINKIT_TILE_STATE_INACTIVE
+                                               : LUMINKIT_TILE_STATE_ACTIVE) == LUMINKIT_OK);
+}
+
+static void on_test_tile_long_press(int32_t tile_id, uint32_t state, void *ud)
+{
+    struct luminkit_client *client = (struct luminkit_client *)ud;
+    (void)tile_id;
+    T.long_press_cb_calls++;
+    T.cb_seen_state = state;
+    assert(luminkit_open_page(client, 0x001Au, 0u) == LUMINKIT_OK);
+}
+
+static void test_native_quick_tile_and_open_page(void)
+{
+    struct canopus_context_v1 ctx = make_ctx("host-test", 0);
+    struct luminkit_target_adapter native_adapter;
+    struct luminkit_client client;
+    struct luminkit_tile_desc_v1 desc;
+    struct luminkit_page_req_v1 preq;
+    struct luminkit_cmd_reply_v1 creply;
+    struct luminkit_cmd_msg_v1 cmsg;
+    struct luminkit_config cfg;
+    int32_t tid_cb, tid_auto, tid_dry;
+
+    fake_reset();
+    memset(&T, 0, sizeof(T));
+    luminkit_core_reset_for_test();
+    luminkit_host_set_target_adapter(0);
+
+    native_adapter = *luminkit_target_get();
+    native_adapter.info.tile_backend = LUMINKIT_BACKEND_NATIVE;
+    native_adapter.ops.tile_attach = mock_tile_attach;
+    native_adapter.ops.tile_refresh = mock_tile_refresh;
+    native_adapter.ops.tile_state_sync = mock_tile_state_sync;
+    native_adapter.ops.tile_detach = mock_tile_detach;
+    native_adapter.ops.open_page = mock_open_page;
+    luminkit_host_set_target_adapter(&native_adapter);
+
+    assert(luminkit_core_activate(&ctx, luminkit_target_get()) == LUMINKIT_OK);
+    assert(luminkit_bus_start(&ctx) == LUMINKIT_OK);
+    assert(luminkit_client_discover(&ctx, &client) == LUMINKIT_OK);
+    assert(luminkit_core_tile_enabled() == 1);
+
+    /* 1. Native tile with click + long-press callbacks */
+    memset(&desc, 0, sizeof(desc));
+    desc.struct_size = sizeof(desc);
+    desc.owner_id = "mod_tile";
+    desc.tile_key = "toggle_cb";
+    desc.label = "Toggle";
+    desc.tile_kind = LUMINKIT_TILE_KIND_TOGGLE;
+    desc.initial_state = LUMINKIT_TILE_STATE_INACTIVE;
+    desc.flags = LUMINKIT_TILE_FLAG_LONG_PRESS;
+    desc.on_click = on_test_tile_click;
+    desc.on_long_press = on_test_tile_long_press;
+    desc.user_data = &client;
+    tid_cb = luminkit_tile_register(&client, &desc);
+    assert(tid_cb > 0 && T.attach_calls == 1);
+
+    assert(luminkit_core_dispatch_tile_click(tid_cb) == LUMINKIT_OK);
+    assert(T.click_cb_calls == 1 && T.cb_seen_state == LUMINKIT_TILE_STATE_INACTIVE);
+    assert(T.state_sync_calls == 1 && T.last_state == LUMINKIT_TILE_STATE_ACTIVE);
+
+    assert(luminkit_core_dispatch_tile_long_press(tid_cb) == LUMINKIT_OK);
+    assert(T.long_press_cb_calls == 1 && T.cb_seen_state == LUMINKIT_TILE_STATE_ACTIVE);
+    assert(T.open_page_calls == 1 && T.last_app_id == 0x001Au && T.last_page_id == 0u);
+
+    /* 2. Native toggle tile without callbacks auto-toggles on click, rejects long-press */
+    desc.tile_key = "toggle_auto";
+    desc.on_click = 0;
+    desc.on_long_press = 0;
+    desc.flags = 0u;
+    tid_auto = luminkit_tile_register(&client, &desc);
+    assert(tid_auto > 0);
+    assert(luminkit_core_dispatch_tile_click(tid_auto) == LUMINKIT_OK);
+    assert(T.last_state == LUMINKIT_TILE_STATE_ACTIVE);
+    assert(luminkit_core_dispatch_tile_long_press(tid_auto) == LUMINKIT_ERR_UNSUPPORTED);
+
+    /* Unavailable tile ignores click and long-press */
+    assert(luminkit_tile_set_state(&client, tid_auto, LUMINKIT_TILE_STATE_UNAVAILABLE) == LUMINKIT_OK);
+    assert(luminkit_core_dispatch_tile_click(tid_auto) == LUMINKIT_ERR_STATE);
+    assert(luminkit_core_dispatch_tile_long_press(tid_auto) == LUMINKIT_ERR_STATE);
+
+    /* Dry-run tiles are not dispatched as native clicks */
+    desc.tile_key = "dry_only";
+    desc.flags = LUMINKIT_TILE_FLAG_DRY_RUN;
+    tid_dry = luminkit_tile_register(&client, &desc);
+    assert(tid_dry > 0);
+    assert(luminkit_core_dispatch_tile_click(tid_dry) == LUMINKIT_ERR_NOTFOUND);
+
+    /* 3. open_page validation + LUMINKIT_CMD_OPEN_PAGE over bus */
+    assert(luminkit_open_page(&client, 0u, 0u) == LUMINKIT_ERR_ARGUMENT);
+    assert(luminkit_open_page(&client, 0x10000u, 0u) == LUMINKIT_ERR_ARGUMENT);
+    memset(&preq, 0, sizeof(preq));
+    preq.struct_size = sizeof(preq);
+    preq.app_id = 0x00CAu;
+    preq.page_id = 1u;
+    memset(&creply, 0, sizeof(creply));
+    creply.struct_size = sizeof(creply);
+    memset(&cmsg, 0, sizeof(cmsg));
+    cmsg.magic = LUMINKIT_MAGIC_CMD;
+    cmsg.struct_size = sizeof(cmsg);
+    cmsg.abi_major = LUMINKIT_ABI_MAJOR;
+    cmsg.abi_minor = LUMINKIT_ABI_MINOR;
+    cmsg.op = LUMINKIT_CMD_OPEN_PAGE;
+    cmsg.in_data = &preq;
+    cmsg.reply = &creply;
+    assert(ctx.bus->publish(&ctx, LUMINKIT_BUS_TOPIC_CMD, &cmsg, sizeof(cmsg)) >= 1);
+    assert(creply.result == LUMINKIT_OK);
+    assert(T.open_page_calls == 2 && T.last_app_id == 0x00CAu && T.last_page_id == 1u);
+
+    /* 4. Disabling quick_tile gate rejects dispatch */
+    luminkit_core_get_config(&cfg);
+    cfg.tile_enabled = 0u;
+    assert(luminkit_core_update_config(&cfg) == LUMINKIT_OK);
+    assert(luminkit_core_tile_enabled() == 0);
+    assert(luminkit_core_dispatch_tile_click(tid_cb) == LUMINKIT_ERR_DISABLED);
+    assert(luminkit_core_dispatch_tile_long_press(tid_cb) == LUMINKIT_ERR_DISABLED);
+
+    luminkit_bus_stop(&ctx);
+    assert(luminkit_core_deactivate(&ctx) == LUMINKIT_OK);
+    assert(T.detach_calls == 2); /* tid_cb + tid_auto; not tid_dry */
+    luminkit_host_set_target_adapter(0);
+}
+
 int main(void)
 {
     test_lifecycle_and_target_guard();
@@ -969,6 +1163,7 @@ int main(void)
     test_four_domains_and_edge_cases();
     test_runtime_probing_and_native_notify_cleanup();
     test_manager_ui_kv_and_status_record();
+    test_native_quick_tile_and_open_page();
     printf("PASS: all LuminKit host tests passed\n");
     return 0;
 }
