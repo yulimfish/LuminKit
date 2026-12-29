@@ -1,0 +1,28 @@
+schema = 1
+
+[module]
+id = "luminkit_demo"
+version = "0.1.0"
+version_code = 1
+kind = "target"
+language = "c"
+lifecycle = "removable"
+canopus_abi = "2"
+description = "Companion consumer module exercising LuminKit discovery and 4-domain APIs for debugging and Mirage verification."
+
+[build]
+sources = [
+  "src/luminkit_demo.c",
+  "${CANOPUS_ROOT}/runtime/control/canopus_control.c",
+]
+include_dirs = ["../../include"]
+
+[targets]
+include = [
+  "xiaomi-band-10-pro-3.101.043",
+  "xiaomi-band-11-4.100.211",
+  "xiaomi-band-11-4.100.230",
+]
+
+[capabilities]
+required = []

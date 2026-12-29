@@ -1,0 +1,43 @@
+<template>
+  <div class="root">
+    <text class="title">LuminKit QuickApp Demo</text>
+    <text class="status">{{ statusText }}</text>
+    <input class="btn" type="button" value="Query Caps" onclick="onQueryCaps" />
+    <input class="btn" type="button" value="Post Notify" onclick="onPostNotify" />
+  </div>
+</template>
+
+<script>
+// Imported via Canopus ADR-CAN-014 native Feature dispatch once bound on target.
+const luminkit = typeof $app_require$ === 'function'
+  ? $app_require$('@app-module/luminkit')
+  : null;
+
+export default {
+  private: {
+    statusText: 'Idle'
+  },
+  onQueryCaps() {
+    if (!luminkit) {
+      this.statusText = 'LuminKit Feature unavailable on this firmware';
+      return;
+    }
+    const caps = luminkit.getCapabilities();
+    this.statusText = `${caps.targetId} ABI ${caps.abiMajor}.${caps.abiMinor}`;
+  },
+  onPostNotify() {
+    if (!luminkit) {
+      this.statusText = 'LuminKit Feature unavailable';
+      return;
+    }
+    luminkit.notification.post({
+      tag: 'qa_demo',
+      title: 'QuickApp via LuminKit',
+      body: 'Hello from QuickApp consumer',
+      vibrate: false,
+      success: (res) => { this.statusText = `Posted #${res.id}`; },
+      fail: (err, code) => { this.statusText = `Error ${code}: ${err}`; }
+    });
+  }
+};
+</script>

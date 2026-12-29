@@ -1,0 +1,22 @@
+# Build outputs & packages
+build/
+dist/
+*.elf
+*.o
+*.a
+*.bin
+*.canopus
+*.cmi
+
+# Local test & Mirage emulator scratch (never commit firmware or evidence blobs)
+.local/
+fwbins/
+.canopus-*.tmp
+.DS_Store
+__pycache__/
+*.pyc
+*.dSYM/
+
+# Demo build artifacts
+demo/luminkit_demo/build/
+demo/luminkit_demo/dist/

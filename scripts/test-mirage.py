@@ -1,0 +1,528 @@
+#!/usr/bin/env python3
+"""Real Mirage emulator end-to-end verification for LuminKit + luminkit_demo.
+
+Supports:
+  - 043 (p67, Xiaomi Band 10 Pro 3.101.043): NSH + headless Supervisor + CPC2
+  - 211 (q66, Xiaomi Band 11 NFC/CN/TC 4.100.211): AstroBox bridge + Band 11 installer + encrypted CPC2 L2
+  - 230 (q66ys, Xiaomi Band 11 4.100.230): AstroBox bridge + Band 11 installer + encrypted CPC2 L2
+
+All Mirage libraries, work directories, and firmware files must stay on the
+external drive (never ~/Library/Application Support/Mirage or /tmp).
+Emulator runs produce emulator-level evidence only (NOT physical-device proof).
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import time
+import uuid
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_CANOPUS = Path(os.environ.get("CANOPUS_ROOT", ROOT.parent / "Canopus"))
+DEFAULT_MIRAGE = Path(os.environ.get("MIRAGE_ROOT", "/Volumes/Yulimfish/Mirage"))
+DEFAULT_LIBRARY = Path(os.environ.get("MIRAGE_LIBRARY", "/Volumes/Yulimfish/tmp/luminkit-mirage-library"))
+DEFAULT_WORK_ROOT = Path(os.environ.get("LUMINKIT_EMU_WORK_ROOT", "/Volumes/Yulimfish/tmp/luminkit-emu"))
+
+TARGETS = {
+    "043": {
+        "target_id": "xiaomi-band-10-pro-3.101.043",
+        "firmware": "miwear.watch.p67tc_v3.101.043_full_a4ce8564",
+        "family": "p67",
+    },
+    "211": {
+        "target_id": "xiaomi-band-11-4.100.211",
+        "firmware": "miwear.watch.q66nfc_v4.100.211_full_ccb3eabf",
+        "family": "q66",
+    },
+    "230": {
+        "target_id": "xiaomi-band-11-4.100.230",
+        "firmware": "miwear.watch.q66ys_v4.100.230_full_8935222e",
+        "family": "q66",
+    },
+}
+
+E2E_LUMINKIT_LUA = r"""
+local control_open
+if type(debug) == "table" and type(debug.getupvalue) == "function" then
+    local _, original = debug.getupvalue(io.open, 1)
+    if type(original) == "function" then control_open = original end
+end
+local lvgl = require("lvgl")
+local root = lvgl.Object(nil, { w = lvgl.HOR_RES(), h = lvgl.VER_RES(), bg_color = 0x07111F, bg_opa = lvgl.OPA(100), border_width = 0 })
+local label = lvgl.Label(root, { text = "LuminKit e2e", text_color = 0xFFFFFF, align = { type = lvgl.ALIGN.CENTER, x_ofs = 0, y_ofs = 0 } })
+
+local LOG = "/data/canopus/e2e.log"
+local lines = {}
+local function log(s) lines[#lines + 1] = s end
+local function u32(s, o) return (string.unpack("<I4", s, o + 1)) end
+local function s32(v) if v >= 0x80000000 then return v - 0x100000000 end return v end
+local request_id = 0
+
+local function exchange(op, payload, reply_size)
+    payload = payload or ""
+    request_id = request_id + 1
+    local request = string.pack("<I4I2I2I2I2I4I4I4I4I4I4", 0x43504332, 36, 1, 2, 0,
+        36 + #payload, op, request_id, 0, 0, #payload) .. payload
+    local f = (control_open or io.open)("/dev/canopus", "wb")
+    if not f then return nil, "open w failed" end
+    f:write(request); f:close()
+    f = (control_open or io.open)("/dev/canopus", "rb")
+    if not f then return nil, "open r failed" end
+    local reply = f:read(reply_size); f:close()
+    if not reply or #reply < 36 or u32(reply, 0) ~= 0x43504332 then return nil, "bad reply" end
+    return reply
+end
+
+local function query_module(slot)
+    local r = exchange(8, string.pack("<I4", slot), 100)
+    if not r or u32(r, 28) ~= 5 or #r ~= 100 then return nil end
+    return r
+end
+
+local function slot_id_raw(slot)
+    local m = query_module(slot)
+    if not m then return nil end
+    return string.sub(m, 36 + 28 + 1, 36 + 28 + 32)
+end
+
+local function trim_nul(s)
+    local z = string.find(s, "\0", 1, true)
+    return z and string.sub(s, 1, z - 1) or s
+end
+
+local function status(tag)
+    local d, e = exchange(9, nil, 124)
+    if not d then log(tag .. " ERR " .. tostring(e)); return end
+    local out = { string.format("err=%d count=%d scan=%08x", s32(u32(d, 36 + 24)), u32(d, 36 + 16), u32(d, 36 + 32)) }
+    for slot = 0, 7 do
+        local m = query_module(slot)
+        if m then
+            local name = trim_nul(string.sub(m, 36 + 28 + 1, 36 + 28 + 32))
+            out[#out + 1] = string.format("slot%d=%s:state:%d,class:%d,ver:%d,err:%d",
+                slot, name, u32(m, 36 + 12), u32(m, 36 + 16), u32(m, 36 + 20), s32(u32(m, 36 + 60)))
+        end
+    end
+    log(tag .. " " .. table.concat(out, " "))
+end
+
+local function activate_by_name(target_name)
+    for slot = 0, 7 do
+        local raw = slot_id_raw(slot)
+        if raw and trim_nul(raw) == target_name then
+            local r_en = exchange(3, raw, 36)
+            log("enable " .. target_name .. " result=" .. (r_en and tostring(u32(r_en, 28)) or "ERR"))
+            local r_act = exchange(11, raw, 36)
+            log("activate " .. target_name .. " result=" .. (r_act and tostring(u32(r_act, 28)) or "ERR"))
+            return true
+        end
+    end
+    log("missing module: " .. target_name)
+    return false
+end
+
+log("luminkit e2e start")
+status("installed")
+activate_by_name("luminkit")
+status("after-luminkit")
+activate_by_name("luminkit_demo")
+status("after-demo")
+
+local f = io.open(LOG, "wb")
+if f then f:write(table.concat(lines, "\n") .. "\n"); f:close() end
+pcall(function() label:set_text("LuminKit done") end)
+"""
+
+
+def find_exe(env_name, candidates):
+    override = os.environ.get(env_name)
+    if override:
+        return Path(override).expanduser().resolve()
+    for p in candidates:
+        if Path(p).is_file():
+            return Path(p).resolve()
+    return Path(candidates[0])
+
+
+def run_ctl(miragectl, library, *args, check=True, timeout=240):
+    env = dict(os.environ, MIRAGE_LIBRARY=str(library))
+    res = subprocess.run([str(miragectl), *map(str, args)],
+                         capture_output=True, text=True, timeout=timeout, env=env)
+    if check and res.returncode != 0:
+        raise RuntimeError(f"miragectl {' '.join(map(str, args))}: {res.stderr.strip() or res.stdout.strip()}")
+    return res.stdout
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def make_preview_png(path, w=212, h=520):
+    rows = b"".join(b"\0" + bytes([30, 80, 180]) * w for _ in range(h))
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+def package_face(packager, src_dir, package_id, out_bin):
+    make_preview_png(src_dir / "preview.png")
+    subprocess.run([
+        str(packager), str(src_dir),
+        "--name", "Canopus",
+        "--package-id", package_id,
+        "--width", "212", "--height", "520",
+        "-o", str(out_bin),
+    ], check=True, capture_output=True)
+
+
+def run_bridge(bridge_bin, miragectl, library, device, port, key, addr, state_dir, work, *methods):
+    proc = subprocess.Popen(
+        [str(bridge_bin), str(port), key, str(state_dir), *methods],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        env=dict(os.environ, MAB_BAND=addr),
+    )
+    out = None
+    if not (Path(state_dir) / "link-keys").exists():
+        for delay, pt in [(8, (106, 260))] + [(4, (106, 478))] * 6:
+            try:
+                out, _ = proc.communicate(timeout=delay)
+                break
+            except subprocess.TimeoutExpired:
+                run_ctl(miragectl, library, "tap", device, pt[0], pt[1], check=False)
+    if out is None:
+        out, _ = proc.communicate(timeout=300)
+    log_path = work / f"bridge-{time.time_ns()}.log"
+    log_path.write_text(out, encoding="utf-8")
+    if proc.returncode != 0 or '"ok":false' in out:
+        raise RuntimeError(f"bridge failed ({log_path}):\n{out[-2500:]}")
+    return out
+
+
+def start_band11_installer(canopus_root, miragectl, library, device, work):
+    sys.path.insert(0, str(canopus_root / "scripts/emu"))
+    from ui_pages import png_rows
+
+    def classify(path):
+        rows, bpp = png_rows(path)
+        def rgb(x, y):
+            return rows[y][x * bpp:x * bpp + 3]
+        if min(rgb(20, 100)) > 60 and min(rgb(20, 237)) > 20 and max(rgb(20, 275)) < 10:
+            return "ready"
+        if min(rgb(106, 275)) > 8:
+            for y in range(80, 400, 3):
+                r, _, b = rgb(20, y)
+                if b > 150 and b > r + 60:
+                    return "log"
+        return None
+
+    shot = work / "installer-before.png"
+    for attempt in range(4):
+        run_ctl(miragectl, library, "screenshot", device, shot)
+        page = classify(shot)
+        if page == "log":
+            return
+        if page == "ready":
+            run_ctl(miragectl, library, "tap", device, 106, 237)
+            return
+        if attempt == 0:
+            run_ctl(miragectl, library, "tap", device, 106, 260)
+        elif attempt < 3:
+            run_ctl(miragectl, library, "swipe", device, 5, 260, 202, 260, 300)
+        time.sleep(1.5)
+    raise RuntimeError(f"Band 11 installer watchface not visible: {shot}")
+
+
+def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
+    info = TARGETS["043"]
+    target_id = info["target_id"]
+    firmware = info["firmware"]
+    device = f"luminkit-p67-{uuid.uuid4().hex[:8]}"
+
+    # Ensure headless Supervisor for 043 is built
+    sup_elf = canopus_root / f"watchfaces/canopus-installer/build/{target_id}/canopus_supervisor.elf"
+    driver_lua = canopus_root / "scripts/emu/driver.lua"
+    clang = find_exe("CC", ["/opt/homebrew/opt/llvm/bin/clang", "/usr/bin/clang"])
+    lld = find_exe("LD", ["/opt/homebrew/bin/ld.lld"])
+    subprocess.run(
+        ["sh", str(canopus_root / "scripts/build_canopus_supervisor.sh")],
+        cwd=canopus_root, check=True, capture_output=True,
+        env=dict(os.environ, CC=str(clang), LD=str(lld),
+                 CANOPUS_TARGET=target_id,
+                 CANOPUS_SUP_EXTRA_DEFINES="-DCANOPUS_SUP_HEADLESS=1"),
+    )
+    if not sup_elf.is_file():
+        raise RuntimeError(f"missing headless Supervisor ELF: {sup_elf}")
+
+    stage = work / "stage"
+    stage.mkdir(parents=True, exist_ok=True)
+    for label, pkg in (("luminkit", pkg_main), ("luminkit_demo", pkg_demo)):
+        dst = stage / label
+        dst.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(pkg) as tf:
+            tf.extractall(dst)
+
+    record = {
+        "level": "host/emulator",
+        "target_id": target_id,
+        "firmware": firmware,
+        "device": device,
+        "luminkit_package_sha256": sha256_file(pkg_main),
+        "demo_package_sha256": sha256_file(pkg_demo),
+        "status": "running",
+    }
+
+    run_ctl(miragectl, args.library, "create", device, "--firmware", firmware)
+    try:
+        for d in ("/canopus", "/canopus/inbox", "/canopus/m.luminkit", "/canopus/m.luminkit_demo"):
+            run_ctl(miragectl, args.library, "fs", "mkdir", device, "nand_data", d, check=False)
+
+        uploads = [
+            (sup_elf, "/canopus/sup.elf"),
+            (driver_lua, "/canopus/driver.lua"),
+            (stage / f"luminkit/artifacts/{target_id}/module.elf", "/canopus/inbox/luminkit.ko.next"),
+            (stage / f"luminkit/receipts/{target_id}.cmi", "/canopus/inbox/luminkit.cmi.next"),
+            (stage / f"luminkit_demo/artifacts/{target_id}/module.elf", "/canopus/inbox/luminkit_demo.ko.next"),
+            (stage / f"luminkit_demo/receipts/{target_id}.cmi", "/canopus/inbox/luminkit_demo.cmi.next"),
+        ]
+        i18n_file = stage / "luminkit/resources/common/i18n.bin"
+        if i18n_file.is_file():
+            uploads.append((i18n_file, "/canopus/m.luminkit/i18n.bin"))
+
+        for local, remote in uploads:
+            run_ctl(miragectl, args.library, "fs", "put", device, "nand_data", local, remote)
+
+        def boot_and_load():
+            run_ctl(miragectl, args.library, "boot", device)
+            time.sleep(35)
+            try:
+                run_ctl(miragectl, args.library, "sh", device, "insmod /data/canopus/sup.elf canopus_supervisor")
+            except RuntimeError:
+                pass
+            run_ctl(miragectl, args.library, "tap", device, 168, 240)
+            run_ctl(miragectl, args.library, "tap", device, 168, 240)
+            time.sleep(10)
+
+        def drv(*dargs):
+            out = run_ctl(miragectl, args.library, "sh", device, "lua /data/canopus/driver.lua " + " ".join(dargs))
+            lines = [l for l in out.splitlines() if "@@ " in l]
+            if not lines:
+                raise RuntimeError("driver produced no output: " + out[-400:])
+            return lines[-1].split("@@ ", 1)[1]
+
+        boot_and_load()
+        record["status_initial"] = drv("status")
+        record["install_luminkit"] = drv("install", "luminkit")
+        record["install_demo"] = drv("install", "luminkit_demo")
+        record["enable_0"] = drv("cmd", "enable", "0")
+        record["enable_1"] = drv("cmd", "enable", "1")
+        record["status_installed"] = drv("status")
+
+        # Reboot and restore active modules so both luminkit and luminkit_demo activate cleanly
+        run_ctl(miragectl, args.library, "shutdown", device)
+        time.sleep(3)
+        boot_and_load()
+
+        record["restore"] = drv("cmd", "restore")
+        record["status_final"] = drv("status")
+        probe = drv("cat", "/data/canopus/m.luminkit_demo/demo_probe.txt")
+        record["demo_probe"] = probe
+
+        expected = f"PASS 6/6 target={target_id}"
+        if expected not in probe:
+            raise RuntimeError(f"Expected '{expected}' in demo_probe.txt, got: {probe!r}")
+        if "slot0=" not in record["status_final"] or "slot1=" not in record["status_final"]:
+            raise RuntimeError(f"Missing active module slots in final status: {record['status_final']}")
+
+        record["status"] = "passed"
+        print(f"PASS p67 043: {probe.strip()}")
+    except Exception as exc:
+        record["status"] = "failed"
+        record["error"] = str(exc)
+        raise
+    finally:
+        run_ctl(miragectl, args.library, "shutdown", device, check=False)
+        time.sleep(2)
+        if not args.keep_device:
+            run_ctl(miragectl, args.library, "delete", device, check=False)
+        (work / "run.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+
+def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_demo, work):
+    info = TARGETS[args.target]
+    target_id = info["target_id"]
+    firmware = info["firmware"]
+    device = f"luminkit-q66-{args.target}-{uuid.uuid4().hex[:8]}"
+
+    clang = find_exe("CC", ["/opt/homebrew/opt/llvm/bin/clang", "/usr/bin/clang"])
+    lld = find_exe("LD", ["/opt/homebrew/bin/ld.lld"])
+    installer_out = work / "installer"
+    installer_out.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["sh", str(canopus_root / "scripts/build_canopus_supervisor.sh")],
+        cwd=canopus_root, check=True, capture_output=True,
+        env=dict(os.environ, CC=str(clang), LD=str(lld),
+                 CANOPUS_TARGET=target_id,
+                 CANOPUS_BAND11_OUTPUT_DIR=str(installer_out)),
+    )
+
+    face_src = work / "face-installer"
+    face_src.mkdir(parents=True, exist_ok=True)
+    for f in [installer_out / "main.lua", *installer_out.glob("*.bin")]:
+        shutil.copy(f, face_src / f.name)
+    installer_bin = work / "installer.bin"
+    package_face(packager, face_src, "000000000031", installer_bin)
+
+    e2e_src = work / "face-e2e"
+    e2e_src.mkdir(parents=True, exist_ok=True)
+    (e2e_src / "main.lua").write_text(E2E_LUMINKIT_LUA.lstrip(), encoding="utf-8")
+    e2e_bin = work / "e2e.bin"
+    package_face(packager, e2e_src, "000000000032", e2e_bin)
+
+    record = {
+        "level": "host/emulator",
+        "target_id": target_id,
+        "firmware": firmware,
+        "device": device,
+        "luminkit_package_sha256": sha256_file(pkg_main),
+        "demo_package_sha256": sha256_file(pkg_demo),
+        "status": "running",
+    }
+
+    run_ctl(miragectl, args.library, "create", device, "--firmware", firmware)
+    try:
+        run_ctl(miragectl, args.library, "boot", device, "--no-shell")
+        time.sleep(55)
+        dev_info = run_ctl(miragectl, args.library, "info", device)
+        addr = [l.split()[-1] for l in dev_info.splitlines() if l.startswith("bt addr")][0]
+        key = [l.split()[-1] for l in dev_info.splitlines() if l.startswith("bound")][0]
+        port = [l for l in run_ctl(miragectl, args.library, "list").splitlines() if device in l][0].split("BT :")[1].rstrip(")")
+        ab_state = work / "abstate"
+
+        run_bridge(bridge_bin, miragectl, args.library, device, port, key, addr, ab_state, work,
+                   json.dumps({"path": str(installer_bin), "kind": "watchface"}).replace("{", "install={", 1),
+                   'setWatchface={"id":"000000000031"}', "watchfaces")
+        time.sleep(10)
+        start_band11_installer(canopus_root, miragectl, args.library, device, work)
+        for _ in range(15):
+            time.sleep(3)
+            run_ctl(miragectl, args.library, "tap", device, 106, 30)
+        run_ctl(miragectl, args.library, "screenshot", device, work / "installer-after.png")
+
+        # Deliver BOTH luminkit and luminkit_demo over encrypted CPC2 Layer 2, then activate both
+        run_bridge(bridge_bin, miragectl, args.library, device, port, key, addr, ab_state, work,
+                   f'install={json.dumps({"path": str(pkg_main), "kind": "canopus"})}',
+                   f'install={json.dumps({"path": str(pkg_demo), "kind": "canopus"})}',
+                   f'install={json.dumps({"path": str(e2e_bin), "kind": "watchface"})}',
+                   'setWatchface={"id":"000000000032"}',
+                   "canopusModules")
+        time.sleep(35)
+        run_ctl(miragectl, args.library, "shutdown", device)
+        time.sleep(2)
+
+        bootstrap = run_ctl(miragectl, args.library, "fs", "get", device, "nand_data", "/canopus/bootstrap-result.txt").replace("\r", "")
+        e2e_log = run_ctl(miragectl, args.library, "fs", "get", device, "nand_data", "/canopus/e2e.log").replace("\r", "")
+        probe = run_ctl(miragectl, args.library, "fs", "get", device, "nand_data", "/canopus/m.luminkit_demo/demo_probe.txt").replace("\r", "")
+
+        record["bootstrap"] = bootstrap.strip()
+        record["e2e_log"] = e2e_log.strip()
+        record["demo_probe"] = probe.strip()
+
+        expected = f"PASS 6/6 target={target_id}"
+        if "result=0" not in bootstrap:
+            raise RuntimeError(f"Band 11 bootstrap failed: {bootstrap}")
+        if "activate luminkit result=5" not in e2e_log or "activate luminkit_demo result=5" not in e2e_log:
+            raise RuntimeError(f"Module activation failed:\n{e2e_log}")
+        if expected not in probe:
+            raise RuntimeError(f"Expected '{expected}' in demo_probe.txt, got: {probe!r}")
+
+        record["status"] = "passed"
+        print(f"PASS q66 {args.target}: {probe.strip()}")
+    except Exception as exc:
+        record["status"] = "failed"
+        record["error"] = str(exc)
+        raise
+    finally:
+        run_ctl(miragectl, args.library, "shutdown", device, check=False)
+        time.sleep(2)
+        if not args.keep_device:
+            run_ctl(miragectl, args.library, "delete", device, check=False)
+        (work / "run.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("target", choices=("043", "211", "230"))
+    parser.add_argument("--canopus-root", type=Path, default=DEFAULT_CANOPUS)
+    parser.add_argument("--mirage-root", type=Path, default=DEFAULT_MIRAGE)
+    parser.add_argument("--library", type=Path, default=DEFAULT_LIBRARY)
+    parser.add_argument("--work", type=Path)
+    parser.add_argument("--package", type=Path, default=ROOT / "dist/luminkit-0.1.0.canopus")
+    parser.add_argument("--demo-package", type=Path, default=ROOT / "demo/luminkit_demo/dist/luminkit_demo-0.1.0.canopus")
+    parser.add_argument("--keep-device", action="store_true")
+    args = parser.parse_args()
+
+    args.canopus_root = args.canopus_root.resolve()
+    args.mirage_root = args.mirage_root.resolve()
+    args.library = args.library.resolve()
+    args.package = args.package.resolve()
+    args.demo_package = args.demo_package.resolve()
+
+    default_internal = (Path.home() / "Library/Application Support/Mirage").resolve()
+    if args.library == default_internal or default_internal in args.library.parents:
+        parser.error("--library must not use internal ~/Library/Application Support/Mirage; use external drive")
+
+    work = args.work.resolve() if args.work else (DEFAULT_WORK_ROOT / f"{args.target}-{time.strftime('%Y%m%d-%H%M%S')}")
+    work.mkdir(parents=True, exist_ok=True)
+
+    miragectl = find_exe("MIRAGECTL", [
+        args.mirage_root / "Packages/MirageKit/.build/debug/miragectl",
+        args.mirage_root / "Packages/MirageKit/.build/release/miragectl",
+    ])
+    bridge_bin = find_exe("MAB_SMOKE", [
+        "/Volumes/Yulimfish/tmp/luminkit-bridge/target/smoke",
+        args.mirage_root / "AstroBoxBridge/target/smoke",
+    ])
+    packager = find_exe("FACETORY_PACKAGER", [
+        "/Volumes/Yulimfish/tmp/facetory/rust/target/debug/examples/package_lua_watchface",
+        "/Volumes/Yulimfish/tmp/facetory/rust/target/release/examples/package_lua_watchface",
+        args.canopus_root.parent / "Facetory/rust/target/debug/examples/package_lua_watchface",
+    ])
+
+    if not miragectl.is_file():
+        print(f"SKIP: missing miragectl at {miragectl}", file=sys.stderr)
+        sys.exit(77)
+    fw_list = run_ctl(miragectl, args.library, "firmware", "list")
+    if TARGETS[args.target]["firmware"] not in fw_list:
+        print(f"SKIP: firmware {TARGETS[args.target]['firmware']} not imported in {args.library}", file=sys.stderr)
+        sys.exit(77)
+    if not args.package.is_file() or not args.demo_package.is_file():
+        raise SystemExit("Missing built packages; run `sh scripts/package.sh --with-demo` first")
+
+    if args.target == "043":
+        test_p67_043(args, miragectl, args.canopus_root, args.package, args.demo_package, work)
+    else:
+        if not bridge_bin.is_file() or not packager.is_file():
+            print(f"SKIP: Band 11 requires MAB_SMOKE ({bridge_bin}) and FACETORY_PACKAGER ({packager})", file=sys.stderr)
+            sys.exit(77)
+        test_q66(args, miragectl, bridge_bin, packager, args.canopus_root, args.package, args.demo_package, work)
+    print(f"Evidence written to: {work / 'run.json'}")
+
+
+if __name__ == "__main__":
+    main()

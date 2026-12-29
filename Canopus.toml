@@ -1,0 +1,34 @@
+schema = 1
+
+[module]
+id = "luminkit"
+version = "0.1.0"
+version_code = 1
+kind = "target"
+language = "c"
+lifecycle = "resident-after-activation"
+canopus_abi = "2"
+description = "Foundational capability module providing Widget, Notification, Super Island, and Control Center Quick Tile APIs for Canopus modules and QuickApps."
+
+[build]
+sources = [
+  "src/module.c",
+  "src/core.c",
+  "src/config.c",
+  "src/bus_bridge.c",
+  "src/quickapp_bridge.c",
+  "src/manager_ui.c",
+  "src/target_adapter.c",
+  "${CANOPUS_ROOT}/runtime/control/canopus_control.c",
+]
+include_dirs = ["include"]
+
+[targets]
+include = [
+  "xiaomi-band-10-pro-3.101.043",
+  "xiaomi-band-11-4.100.211",
+  "xiaomi-band-11-4.100.230",
+]
+
+[capabilities]
+required = []
