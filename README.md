@@ -5,7 +5,7 @@
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Canopus ABI](https://img.shields.io/badge/Canopus_ABI-2-brightgreen.svg)](Canopus.toml)
-[![LuminKit ABI](https://img.shields.io/badge/LuminKit_ABI-1.3-informational.svg)](include/luminkit_abi.h)
+[![LuminKit ABI](https://img.shields.io/badge/LuminKit_ABI-1.4-informational.svg)](include/luminkit_abi.h)
 
 ---
 
@@ -17,7 +17,7 @@
   - [`demo/luminkit_demo/`](demo/luminkit_demo/) — 伴生 Canopus 测试模块（用于联调模块间总线发现、能力查询与四域接口）
   - [`demo/quickapp-demo/`](demo/quickapp-demo/) — 伴生快应用调用示例（`@app-module/luminkit`）
 - **四大能力域**：
-  1. **小组件 (`widget`)**：支持模板卡片（`CARD` / `METRIC` / `LIST` / `CUSTOM`）与 **ABI 1.3 自由布局声明式画布**（[`luminkit_widget_dsl.h`](include/luminkit_widget_dsl.h) — 卡片尺寸/圆角/边框/内边距/同行紧凑排布、嵌套 `BOX` 容器的 `ABSOLUTE` 九点锚点 / `COLUMN` / `ROW` / `GRID` 布局、`%` 与 `AUTO` 尺寸、`BOX` / `LABEL` / `IMAGE` / `BAR` / `BUTTON` 原语、节点级点击与长按回调、`luminkit_widget_patch_nodes` 局部热更新及 `luminkit_widget_query_metrics` 设备度量查询）
+  1. **小组件 (`widget`)**：支持模板卡片与 **ABI 1.4 自由画布 + 2D 矢量绘图与渐变引擎**（[`luminkit_widget_dsl.h`](include/luminkit_widget_dsl.h) / [`luminkit_widget_presets.h`](include/luminkit_widget_presets.h) — 卡片与组件原生线性渐变、嵌套 `BOX` 的 `ABSOLUTE` / `COLUMN` / `ROW` / `GRID` 布局、`LUMINKIT_WNODE_DRAW` 抗锯齿线段/折线填充/圆弧/径向光晕/柱状图与区间条，已双端参数化复刻 25 款 `p67` 与 23 款 `q66` 系统小组件）
   2. **通知 (`notification`)**：发送 / 标签替换 / 取消 / 配额查询（当前已接入 Canopus `ctx->notify` 基础桥接）
   3. **超级岛通知 (`super_island`)**：发布 / 更新进度与配色 / 关闭实时胶囊
   4. **控制中心快捷按钮 (`quick_tile`)**：注册 / 更新 / 状态同步 / 注销快捷开关，支持单击开关切换、长按进入页面、单击直接进入页面（`luminkit_open_page`）
@@ -43,8 +43,8 @@
 |           +---------------------+----------------------+          |
 |                                 v                                 |
 |  +--------------------------------------------------------------+ |
-|  | Portable Core (`src/core.c`, `widget_layout.c`, `config.c`)  | |
-|  | Generation Guard · KV Gates · 4-Domain Slots · 48-Node Solver| |
+|  | Portable Core (`src/core.c`, `widget_layout.c`, `widget_draw.c`) |
+|  | Generation Guard · KV Gates · 96-Node/Draw Pool · 2D Vector Draw|
 |  +------------------------------+-------------------------------+ |
 |                                 | struct luminkit_target_ops      |
 |                                 v                                 |
@@ -92,13 +92,15 @@ CANOPUS_ROOT=/Volumes/Yulimfish/Projects/Canopus sh scripts/package.sh --with-de
 ### 3. 基于真实 Mirage 模拟器运行端到端验证
 
 ```sh
-# p67 (Xiaomi Band 10 Pro 3.101.043) — 快捷按钮 / 小组件交互验证
+# p67 (Xiaomi Band 10 Pro 3.101.043) — 快捷按钮 / 小组件 / 全套 25 款复刻演示
 python3 -u scripts/test-mirage.py 043 --tile-walk
 python3 -u scripts/test-mirage.py 043 --widget-walk
+python3 -u scripts/test-mirage.py 043 --showcase-walk
 
-# q66 (Xiaomi Band 11 4.100.211) — 快捷按钮 / 小组件交互验证
+# q66 (Xiaomi Band 11 4.100.211) — 快捷按钮 / 小组件 / 全套 23 款复刻演示
 python3 -u scripts/test-mirage.py 211 --tile-walk
 python3 -u scripts/test-mirage.py 211 --widget-walk
+python3 -u scripts/test-mirage.py 211 --showcase-walk
 
 # q66ys (Xiaomi Band 11 4.100.230) — 快捷按钮 / 小组件交互验证
 python3 -u scripts/test-mirage.py 230 --tile-walk

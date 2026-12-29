@@ -90,7 +90,7 @@ struct lk_widget_slot {
     uint8_t has_canvas;
     uint8_t canvas_pad[3];
     uint16_t node_start;
-    uint16_t node_pad;
+    uint16_t draw_start;
     struct luminkit_widget_canvas_v1 canvas;
     luminkit_widget_action_cb_t on_action;
     void *user_data;
@@ -167,8 +167,9 @@ static struct {
     uint32_t notify_posted_total;
     uint32_t notify_seq;
     uint16_t node_pool_used;
-    uint16_t node_pool_pad;
+    uint16_t draw_pool_used;
     struct luminkit_widget_node_v1 node_pool[LUMINKIT_WIDGET_NODE_POOL_MAX];
+    struct luminkit_draw_cmd_v1 draw_pool[LUMINKIT_WIDGET_DRAW_POOL_MAX];
     struct lk_widget_slot widgets[LUMINKIT_MAX_WIDGETS];
     struct lk_notify_slot notifs[LUMINKIT_MAX_NOTIFS];
     struct lk_island_slot islands[LUMINKIT_MAX_ISLANDS];
@@ -179,6 +180,8 @@ static void widget_pool_free(struct lk_widget_slot *slot)
 {
     uint16_t start;
     uint32_t cnt;
+    uint16_t dstart;
+    uint32_t dcnt;
     uint32_t i;
     if (slot == 0 || !slot->has_canvas) return;
 
@@ -204,8 +207,33 @@ static void widget_pool_free(struct lk_widget_slot *slot)
             canopus_memset(&s_core.node_pool[i], 0, sizeof(s_core.node_pool[i]));
         }
     }
+
+    dstart = slot->draw_start;
+    dcnt = slot->canvas.draw_cmd_count;
+    if (dcnt > 0u && (uint32_t)dstart + dcnt <= s_core.draw_pool_used) {
+        uint32_t dtail = (uint32_t)dstart + dcnt;
+        uint32_t dmove = (uint32_t)s_core.draw_pool_used - dtail;
+        for (i = 0u; i < dmove; i++) {
+            s_core.draw_pool[(uint32_t)dstart + i] = s_core.draw_pool[dtail + i];
+        }
+        if (dmove > 0u) {
+            for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+                struct lk_widget_slot *w = &s_core.widgets[i];
+                if (w != slot && w->used && w->has_canvas &&
+                    w->canvas.draw_cmd_count > 0u && w->draw_start > dstart) {
+                    w->draw_start = (uint16_t)(w->draw_start - (uint16_t)dcnt);
+                }
+            }
+        }
+        s_core.draw_pool_used = (uint16_t)(s_core.draw_pool_used - (uint16_t)dcnt);
+        for (i = s_core.draw_pool_used; i < LUMINKIT_WIDGET_DRAW_POOL_MAX; i++) {
+            canopus_memset(&s_core.draw_pool[i], 0, sizeof(s_core.draw_pool[i]));
+        }
+    }
+
     slot->has_canvas = 0u;
     slot->node_start = 0u;
+    slot->draw_start = 0u;
     canopus_memset(&slot->canvas, 0, sizeof(slot->canvas));
 }
 
@@ -214,6 +242,8 @@ static int32_t widget_pool_store(struct lk_widget_slot *slot,
 {
     uint32_t old_cnt;
     uint32_t avail;
+    uint32_t old_dcnt;
+    uint32_t davail;
     uint32_t i;
 
     if (slot == 0 || canvas == 0) return LUMINKIT_ERR_ARGUMENT;
@@ -221,15 +251,26 @@ static int32_t widget_pool_store(struct lk_widget_slot *slot,
     avail = (uint32_t)LUMINKIT_WIDGET_NODE_POOL_MAX - (uint32_t)s_core.node_pool_used + old_cnt;
     if (canvas->node_count > avail) return LUMINKIT_ERR_NOMEM;
 
+    old_dcnt = (slot->has_canvas) ? slot->canvas.draw_cmd_count : 0u;
+    davail = (uint32_t)LUMINKIT_WIDGET_DRAW_POOL_MAX - (uint32_t)s_core.draw_pool_used + old_dcnt;
+    if (canvas->draw_cmd_count > davail) return LUMINKIT_ERR_NOMEM;
+
     widget_pool_free(slot);
     slot->canvas = *canvas;
     slot->canvas.nodes = 0;
+    slot->canvas.draw_cmds = 0;
     slot->has_canvas = 1u;
     slot->node_start = s_core.node_pool_used;
     for (i = 0u; i < canvas->node_count; i++) {
         s_core.node_pool[s_core.node_pool_used + i] = canvas->nodes[i];
     }
     s_core.node_pool_used = (uint16_t)(s_core.node_pool_used + (uint16_t)canvas->node_count);
+
+    slot->draw_start = s_core.draw_pool_used;
+    for (i = 0u; i < canvas->draw_cmd_count; i++) {
+        s_core.draw_pool[s_core.draw_pool_used + i] = canvas->draw_cmds[i];
+    }
+    s_core.draw_pool_used = (uint16_t)(s_core.draw_pool_used + (uint16_t)canvas->draw_cmd_count);
     return LUMINKIT_OK;
 }
 
@@ -476,7 +517,9 @@ static int32_t svc_widget_register(uint32_t expected_gen,
                 rc = luminkit_widget_canvas_validate(cand);
                 if (rc != LUMINKIT_OK) return rc;
                 if (cand->node_count >
-                    (uint32_t)LUMINKIT_WIDGET_NODE_POOL_MAX - (uint32_t)s_core.node_pool_used) {
+                        (uint32_t)LUMINKIT_WIDGET_NODE_POOL_MAX - (uint32_t)s_core.node_pool_used ||
+                    cand->draw_cmd_count >
+                        (uint32_t)LUMINKIT_WIDGET_DRAW_POOL_MAX - (uint32_t)s_core.draw_pool_used) {
                     return LUMINKIT_ERR_NOMEM;
                 }
                 init_canvas = cand;
@@ -1538,6 +1581,26 @@ const struct luminkit_widget_canvas_v1 *luminkit_core_widget_get_canvas(
             }
             if (out_count != 0) *out_count = slot->canvas.node_count;
             return &slot->canvas;
+        }
+    }
+    return 0;
+}
+
+const struct luminkit_draw_cmd_v1 *luminkit_core_widget_get_draw_cmds(
+    int32_t widget_id,
+    uint32_t *out_count)
+{
+    uint32_t i;
+    if (out_count != 0) *out_count = 0u;
+    if (widget_id <= 0) return 0;
+
+    for (i = 0u; i < LUMINKIT_MAX_WIDGETS; i++) {
+        const struct lk_widget_slot *slot = &s_core.widgets[i];
+        if (slot->used && slot->has_canvas && slot->id == widget_id) {
+            if (out_count != 0) *out_count = slot->canvas.draw_cmd_count;
+            return (slot->canvas.draw_cmd_count > 0u)
+                ? &s_core.draw_pool[slot->draw_start]
+                : 0;
         }
     }
     return 0;

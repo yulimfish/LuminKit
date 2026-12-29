@@ -11,6 +11,7 @@
 #include "canopus_memory.h"
 #include "luminkit_client.h"
 #include "luminkit_widget_dsl.h"
+#include "luminkit_widget_presets.h"
 
 #define DEMO_MODULE_ID "luminkit_demo"
 #define DEMO_MAGIC     UINT32_C(0x314B4D44) /* "DMK1" */
@@ -30,6 +31,13 @@ static int32_t s_card_widget_id = 0;
 static int32_t s_custom_widget_id = 0;
 static uint32_t s_metric_clicks = 0u;
 static uint32_t s_custom_pct = 60u;
+static int32_t s_sc_pager_id = 0;
+static int32_t s_sc_wids[6];
+static uint32_t s_sc_cnt = 0u;
+static uint32_t s_sc_suite = 0u;
+static uint16_t s_sc_deck_w = 326u;
+static struct luminkit_widget_node_v1 s_sc_nodes[LUMINKIT_WIDGET_MAX_NODES];
+static struct luminkit_draw_cmd_v1 s_sc_draws[LUMINKIT_WIDGET_MAX_DRAW_CMDS];
 static uint32_t s_runs = 0u;
 static uint32_t s_passed_checks = 0u;
 static uint32_t s_total_checks = 0u;
@@ -192,6 +200,262 @@ static void register_live_tiles(const struct canopus_context_v1 *ctx,
     write_probe(ctx, line);
 }
 
+static int read_showcase_mode(const struct canopus_context_v1 *ctx, uint32_t *out_suite)
+{
+    int32_t fd;
+    char ch = '1';
+    int32_t n;
+    if (out_suite != 0) *out_suite = 1u;
+    if (ctx == 0 || !canopus_services_has(ctx, CANOPUS_SVC_FS, 1) ||
+        ctx->fs == 0 || ctx->fs->open == 0 ||
+        ctx->fs->read == 0 || ctx->fs->close == 0) {
+        return 0;
+    }
+    fd = ctx->fs->open(ctx, "showcase.mode", CANOPUS_FS_READ);
+    if (fd < 0) return 0;
+    n = ctx->fs->read(ctx, fd, &ch, 1u);
+    (void)ctx->fs->close(ctx, fd);
+    if (n >= 1 && ch >= '1' && ch <= '5' && out_suite != 0) {
+        *out_suite = (uint32_t)(ch - '0');
+    }
+    return 1;
+}
+
+static void on_showcase_action(int32_t widget_id, uint32_t action_code, void *user_data);
+
+static void showcase_reg_preset(uint32_t slot,
+                                const char *key,
+                                const char *title,
+                                const struct luminkit_widget_canvas_v1 *cv)
+{
+    struct luminkit_widget_desc_v1 wdesc;
+    int32_t wid;
+    canopus_memset(&wdesc, 0, sizeof(wdesc));
+    wdesc.struct_size = sizeof(wdesc);
+    wdesc.owner_id = DEMO_MODULE_ID;
+    wdesc.widget_key = key;
+    wdesc.title = title;
+    wdesc.size_class = LUMINKIT_WIDGET_SIZE_MEDIUM;
+    wdesc.layout_kind = LUMINKIT_WIDGET_LAYOUT_CUSTOM;
+    wdesc.flags = LUMINKIT_WIDGET_FLAG_INTERACTIVE;
+    wdesc.payload = cv;
+    wdesc.payload_len = (uint32_t)sizeof(*cv);
+    wdesc.on_action = on_showcase_action;
+    wdesc.user_data = (void *)(uintptr_t)slot;
+    wid = luminkit_widget_register(&s_client, &wdesc);
+    if (wid > 0 && s_sc_cnt < 6u) {
+        s_sc_wids[s_sc_cnt++] = wid;
+    }
+}
+
+static void showcase_mount_suite(const struct canopus_context_v1 *ctx, uint32_t suite)
+{
+    uint32_t i;
+    char line[96];
+    uint32_t pos = 0u;
+
+    for (i = 0u; i < s_sc_cnt; i++) {
+        if (s_sc_wids[i] > 0) {
+            (void)luminkit_widget_unregister(&s_client, s_sc_wids[i]);
+            s_sc_wids[i] = 0;
+        }
+    }
+    s_sc_cnt = 0u;
+    s_sc_suite = suite;
+
+    if (suite == 1u) {
+        struct luminkit_preset_activities_params p1 = { "6840步", "320千卡", "10小时", 235, 275, 300 };
+        struct luminkit_preset_heartrate_params p2 = { "心率", "76次/分", "最低58  最高112", {0} };
+        struct luminkit_preset_sleep_params p3 = { "7h42m", "深睡2h10 REM1h35", {0} };
+        struct luminkit_preset_spo2_params p4 = { "98%", "最低94%  正常", {0} };
+        struct luminkit_preset_stress_params p5 = { "38 轻松", "状态平稳", {0} };
+        struct luminkit_widget_canvas_v1 cv;
+
+        luminkit_preset_activities(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p1);
+        showcase_reg_preset(1u, "sc_activities", "活力指标", &cv);
+        luminkit_preset_heartrate(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p2);
+        showcase_reg_preset(2u, "sc_heartrate", "心率", &cv);
+        luminkit_preset_sleep(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p3);
+        showcase_reg_preset(3u, "sc_sleep", "睡眠", &cv);
+        luminkit_preset_spo2(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p4);
+        showcase_reg_preset(4u, "sc_spo2", "血氧", &cv);
+        luminkit_preset_stress(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p5);
+        showcase_reg_preset(5u, "sc_stress", "压力", &cv);
+    } else if (suite == 2u) {
+        struct luminkit_preset_weather_params p1 = { "北京", "24°", "晴 16°~26°", {0} };
+        struct luminkit_preset_breath_params p2 = { "4-7-8呼吸", "开始1分钟", 210u };
+        struct luminkit_preset_sport_params p3 = { {"户外跑", "健走", "骑行", "泳池"}, {211u, 212u, 213u, 214u} };
+        struct luminkit_preset_sport_record_params p4 = { "户外跑", "5.2km", "配速 5'18\"  27分钟" };
+        struct luminkit_preset_sport_course_params p5 = { "燃脂跑", "第3节/共5节 · 20分", 68, 215u };
+        struct luminkit_widget_canvas_v1 cv;
+
+        luminkit_preset_weather(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p1);
+        showcase_reg_preset(1u, "sc_weather", "天气", &cv);
+        luminkit_preset_breath(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p2);
+        showcase_reg_preset(2u, "sc_breath", "呼吸", &cv);
+        luminkit_preset_sport(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p3);
+        showcase_reg_preset(3u, "sc_sport", "运动", &cv);
+        luminkit_preset_sport_record(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p4);
+        showcase_reg_preset(4u, "sc_record", "运动记录", &cv);
+        luminkit_preset_sport_course(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p5);
+        showcase_reg_preset(5u, "sc_course", "跑步课程", &cv);
+    } else if (suite == 3u) {
+        struct luminkit_preset_calendar_params p1 = { "29", "14:00 项目评审", 0 };
+        struct luminkit_preset_alarm_params p2 = { "07:30", "工作日", 1u, 220u };
+        struct luminkit_preset_stopwatch_params p3 = { "00:12.4", 215, 221u, 222u };
+        struct luminkit_preset_timer_params p4 = { "05:00", 250, {223u, 224u, 225u} };
+        struct luminkit_preset_worldclock_params p5 = { "东京 +1h", "10:10", "+1h", 10u, 10u };
+        struct luminkit_widget_canvas_v1 cv;
+
+        luminkit_preset_calendar(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p1);
+        showcase_reg_preset(1u, "sc_calendar", "日程", &cv);
+        luminkit_preset_alarm(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p2);
+        showcase_reg_preset(2u, "sc_alarm", "闹钟", &cv);
+        luminkit_preset_stopwatch(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p3);
+        showcase_reg_preset(3u, "sc_stopwatch", "秒表", &cv);
+        luminkit_preset_timer(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p4);
+        showcase_reg_preset(4u, "sc_timer", "倒计时", &cv);
+        luminkit_preset_worldclock(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p5);
+        showcase_reg_preset(5u, "sc_worldclock", "世界时钟", &cv);
+    } else if (suite == 4u) {
+        struct luminkit_preset_music_params p1 = { "夜曲", "音乐", 45, 230u, 231u, 232u };
+        struct luminkit_preset_compass_params p2 = { "北 018°", "48m" };
+        struct luminkit_preset_womenhealth_params p3 = { "易孕期", "第12天", {0} };
+        struct luminkit_preset_per_calendar_params p4 = { "冬月廿九", "万年历", "宜 出行 会友" };
+        struct luminkit_preset_aivs_params p5 = { "小爱同学", 235u };
+        struct luminkit_widget_canvas_v1 cv;
+
+        luminkit_preset_music(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p1);
+        showcase_reg_preset(1u, "sc_music", "音乐", &cv);
+        luminkit_preset_compass(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p2);
+        showcase_reg_preset(2u, "sc_compass", "指南针", &cv);
+        luminkit_preset_womenhealth(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p3);
+        showcase_reg_preset(3u, "sc_women", "女性健康", &cv);
+        luminkit_preset_per_calendar(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p4);
+        showcase_reg_preset(4u, "sc_percal", "万年历", &cv);
+        luminkit_preset_aivs(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p5);
+        showcase_reg_preset(5u, "sc_aivs", "小爱同学", &cv);
+    } else {
+        struct luminkit_preset_pay_params p1 = { "支付宝", "点击付款码", 240u };
+        struct luminkit_preset_pay_params p2 = { "微信支付", "点击付款码", 241u };
+        struct luminkit_preset_nfccard_params p3 = { "京津冀卡", "余额 36.5元" };
+        struct luminkit_widget_canvas_v1 cv;
+
+        luminkit_preset_alipay(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p1);
+        showcase_reg_preset(1u, "sc_alipay", "支付宝", &cv);
+        luminkit_preset_wxpay(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p2);
+        showcase_reg_preset(2u, "sc_wxpay", "微信支付", &cv);
+        luminkit_preset_nfccard(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p3);
+        showcase_reg_preset(3u, "sc_nfccard", "卡包", &cv);
+        if (!luminkit_preset_is_compact(s_sc_deck_w)) {
+            struct luminkit_preset_battery_params p4 = { "电量 82%", "预计续航 11天", 295 };
+            struct luminkit_preset_mijia_params p5 = { "米家", "3台在线", 242u, 243u };
+            luminkit_preset_battery(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p4);
+            showcase_reg_preset(4u, "sc_battery", "电量", &cv);
+            luminkit_preset_mijia(&cv, s_sc_nodes, s_sc_draws, s_sc_deck_w, &p5);
+            showcase_reg_preset(5u, "sc_mijia", "米家", &cv);
+        }
+    }
+
+    line[0] = '\0';
+    append_str(line, &pos, sizeof(line), "SHOWCASE_SUITE=");
+    append_u32(line, &pos, sizeof(line), suite);
+    append_str(line, &pos, sizeof(line), " count=");
+    append_u32(line, &pos, sizeof(line), s_sc_cnt);
+    append_str(line, &pos, sizeof(line), "\n");
+    write_probe(ctx, line);
+}
+
+static void on_showcase_action(int32_t widget_id, uint32_t action_code, void *user_data)
+{
+    uint32_t slot = (uint32_t)(uintptr_t)user_data;
+    if (slot == 0u && action_code == 200u) {
+        struct luminkit_widget_patch_v1 patch;
+        struct luminkit_widget_node_patch_v1 pnodes[1];
+        char lbl[24];
+        uint32_t pos = 0u;
+        uint32_t next_s = (s_sc_suite >= 5u) ? 1u : (s_sc_suite + 1u);
+
+        lbl[0] = '\0';
+        append_str(lbl, &pos, sizeof(lbl), "Suite ");
+        append_u32(lbl, &pos, sizeof(lbl), next_s);
+        append_str(lbl, &pos, sizeof(lbl), "/5");
+        luminkit_patch_init(&patch, pnodes);
+        (void)luminkit_patch_add_text(&patch, 1u, lbl);
+        (void)luminkit_widget_patch_nodes(&s_client, s_sc_pager_id, &patch);
+        showcase_mount_suite(s_ctx, next_s);
+        return;
+    }
+    (void)widget_id;
+    {
+        char line[96];
+        uint32_t pos = 0u;
+        line[0] = '\0';
+        append_str(line, &pos, sizeof(line), "SHOWCASE_ACTION slot=");
+        append_u32(line, &pos, sizeof(line), slot);
+        append_str(line, &pos, sizeof(line), " code=");
+        append_u32(line, &pos, sizeof(line), action_code);
+        append_str(line, &pos, sizeof(line), "\n");
+        write_probe(s_ctx, line);
+    }
+}
+
+static void register_showcase_widgets(const struct canopus_context_v1 *ctx,
+                                      const struct luminkit_capabilities_v1 *caps,
+                                      uint32_t init_suite)
+{
+    struct luminkit_widget_metrics_v1 m;
+    struct luminkit_widget_canvas_v1 pager;
+    struct luminkit_widget_desc_v1 wdesc;
+    char lbl[24];
+    uint32_t pos = 0u;
+    int32_t idx;
+
+    if (caps == 0 || caps->widget_backend != LUMINKIT_BACKEND_NATIVE) return;
+
+    canopus_memset(&m, 0, sizeof(m));
+    m.struct_size = sizeof(m);
+    if (luminkit_widget_query_metrics(&s_client, &m) == LUMINKIT_OK && m.deck_width > 0u) {
+        s_sc_deck_w = m.deck_width;
+    } else {
+        s_sc_deck_w = 326u;
+    }
+
+    lbl[0] = '\0';
+    append_str(lbl, &pos, sizeof(lbl), "Suite ");
+    append_u32(lbl, &pos, sizeof(lbl), init_suite);
+    append_str(lbl, &pos, sizeof(lbl), "/5");
+
+    luminkit_canvas_init(&pager, s_sc_nodes, LUMINKIT_WCOORD_AUTO, 54);
+    luminkit_canvas_set_style(&pager, UINT32_C(0x00111827), 255u, 18u);
+    luminkit_canvas_set_border(&pager, UINT32_C(0x00374151), 1u, 200u);
+    luminkit_canvas_set_padding(&pager, 8u, 10u, 8u, 10u);
+    luminkit_canvas_set_layout(&pager, LUMINKIT_WLAYOUT_ROW, LUMINKIT_WCROSS_CENTER, 6u, 0u, 0u);
+    idx = luminkit_canvas_add_label(&pager, -1, 1u, lbl,
+                                    UINT32_C(0x00FFFFFF), LUMINKIT_WFONT_SMALL, LUMINKIT_WTALIGN_LEFT);
+    luminkit_node_set_size(&pager, idx, LUMINKIT_WCOORD_PCT(46), 30);
+    (void)luminkit_canvas_add_button(&pager, -1, 2u, "Next >",
+                                     LUMINKIT_WCOORD_AUTO, 36,
+                                     UINT32_C(0x00E68A00), UINT32_C(0x00FFFFFF),
+                                     LUMINKIT_WFONT_SMALL, 18u, 200u);
+
+    canopus_memset(&wdesc, 0, sizeof(wdesc));
+    wdesc.struct_size = sizeof(wdesc);
+    wdesc.owner_id = DEMO_MODULE_ID;
+    wdesc.widget_key = "sc_pager";
+    wdesc.title = "Showcase Pager";
+    wdesc.size_class = LUMINKIT_WIDGET_SIZE_COMPACT;
+    wdesc.layout_kind = LUMINKIT_WIDGET_LAYOUT_CUSTOM;
+    wdesc.flags = LUMINKIT_WIDGET_FLAG_INTERACTIVE;
+    wdesc.payload = &pager;
+    wdesc.payload_len = (uint32_t)sizeof(pager);
+    wdesc.on_action = on_showcase_action;
+    wdesc.user_data = 0;
+    s_sc_pager_id = luminkit_widget_register(&s_client, &wdesc);
+
+    showcase_mount_suite(ctx, init_suite);
+}
+
 static void on_demo_widget_action(int32_t widget_id, uint32_t action_code, void *user_data)
 {
     uint32_t widget_tag = (uint32_t)(uintptr_t)user_data;
@@ -335,6 +599,7 @@ static void register_live_widgets(const struct canopus_context_v1 *ctx,
     /* 3. Free-form declarative custom widget built via luminkit_widget_dsl.h */
     luminkit_canvas_init(&canvas, nodes, LUMINKIT_WCOORD_AUTO, 148);
     luminkit_canvas_set_style(&canvas, UINT32_C(0x00141E30), 255u, 28u);
+    luminkit_canvas_set_gradient(&canvas, UINT32_C(0x000D131F), LUMINKIT_WGRAD_VER, 0u, 255u);
     luminkit_canvas_set_border(&canvas, UINT32_C(0x002E5AAC), 2u, 255u);
     luminkit_canvas_set_padding(&canvas, 14u, 12u, 14u, 12u);
     luminkit_canvas_set_layout(&canvas, LUMINKIT_WLAYOUT_COLUMN, LUMINKIT_WCROSS_START, 10u, 0u, 0u);
@@ -605,7 +870,14 @@ static void run_smoke_suite(const struct canopus_context_v1 *ctx, int allow_bus_
     write_probe(ctx, report);
 
     register_live_tiles(ctx, &caps);
-    register_live_widgets(ctx, &caps);
+    {
+        uint32_t sc_suite = 1u;
+        if (read_showcase_mode(ctx, &sc_suite)) {
+            register_showcase_widgets(ctx, &caps, sc_suite);
+        } else {
+            register_live_widgets(ctx, &caps);
+        }
+    }
 }
 
 static void on_luminkit_ready(const struct canopus_context_v1 *ctx,

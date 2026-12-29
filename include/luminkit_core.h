@@ -57,6 +57,9 @@ const struct luminkit_widget_canvas_v1 *luminkit_core_widget_get_canvas(
     int32_t widget_id,
     const struct luminkit_widget_node_v1 **out_nodes,
     uint32_t *out_count);
+const struct luminkit_draw_cmd_v1 *luminkit_core_widget_get_draw_cmds(
+    int32_t widget_id,
+    uint32_t *out_count);
 int luminkit_core_tile_enabled(void);
 int32_t luminkit_core_dispatch_tile_click(int32_t tile_id);
 int32_t luminkit_core_dispatch_tile_long_press(int32_t tile_id);

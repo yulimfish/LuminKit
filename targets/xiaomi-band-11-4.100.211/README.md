@@ -15,7 +15,7 @@
 |---|---|---|
 | Module Bus Discovery (`luminkit/discover`, `ready`, `cmd`) | `READY` | Verified on Mirage with `luminkit_demo` over encrypted CPC2 L2 install |
 | Manager Config UI (`ctx->ui->set_entry`, no launcher app) | `READY` | Registered via `ctx->ui->set_entry`, persisted via `ctx->kv` (`flags = 0`) |
-| Widgets (`widget`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 11 Home Tileview widget page (`s_home_tileview @ 0x200C61A4`, `deck_width = 196px`) inserted at `pages[1]` (1 swipe left from Watchface), supporting template cards (`COMPACT`/`MEDIUM`/`LARGE`) and **ABI 1.3 free-form declarative canvases** (`COLUMN`/`ROW`/`GRID`/`ABSOLUTE`, `BOX`/`LABEL`/`IMAGE`/`BAR`/`BUTTON`, per-node actions, live `luminkit_widget_patch_nodes()`) |
+| Widgets (`widget`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 11 Home Tileview widget page (`s_home_tileview @ 0x200C61A4`, `deck_width = 196px`) inserted at `pages[1]`, supporting template cards and **ABI 1.4 free-form canvases, linear gradients, `LUMINKIT_WNODE_DRAW` 2D vector drawing & all 23 parameterized built-in presets** |
 | Notifications (`notification`) | `LUMINKIT_BACKEND_BASELINE` | Delegated to Canopus `ctx->notify` (`FW_NOTIFICATION_INSERT`); rich cancel stubbed |
 | Super Island (`super_island`) | `LUMINKIT_BACKEND_STUB` | Slot registry & ABI ready; firmware hook pending (`LUMINKIT_ERR_NOT_IMPLEMENTED`) |
 | Control Center Quick Tiles (`quick_tile`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 11 Control Center injection (`s_ctrl_ctx @ 0x200C5C2C` -> `tile_btns[0] + 0x54` -> `parent + 0x04`), supports toggle ON/OFF, long-press page entry, and single-click page entry (`FW_ACTIVITY_NAVIGATE`) |
@@ -43,10 +43,11 @@ CANOPUS_ROOT=/Volumes/Yulimfish/Projects/Canopus sh scripts/build.sh xiaomi-band
   - `python3 -u scripts/test-mirage.py 211 --reverse-order`
   - `python3 -u scripts/test-mirage.py 211 --tile-walk`
   - `python3 -u scripts/test-mirage.py 211 --widget-walk`
+  - `python3 -u scripts/test-mirage.py 211 --showcase-walk`
 - **Result**: **PASS**
   - `bootstrap-result.txt`: `target=xiaomi-band-11-4.100.211`, `result=0`, `exec_ok=true`
   - Delivered `luminkit-0.1.0.canopus` and `luminkit_demo-0.1.0.canopus` over real AstroBox encrypted CPC2 Layer 2 (`install kind=canopus`)
   - Reverse-order run: `WAITING_FOR_LUMINKIT` -> `PASS 8/8 mode=ready target=xiaomi-band-11-4.100.211 gen=1`
   - **Control Center Quick Tile Walk (`--tile-walk`)**: Verified native rendering of `LK OFF` (`demo_toggle`) and `LK Page` (`demo_page`) directly below stock `设置` in Band 11 Control Center, single-click toggle `OFF -> ON (#277AF7 blue, centered ON badge) -> OFF`, long-press page entry (`TILE_LONG_PRESS key=demo_toggle state=1 open_rc=0`, Flashlight page opened), and single-click action page entry (`TILE_ACTION_CLICK key=demo_page open_rc=0`, Flashlight page opened). Evidence: `/Volumes/Yulimfish/tmp/luminkit-emu/wave1-211-final/run.json`.
-  - **Widget Page Walk (`--widget-walk`)**: Swiped left from Watchface to injected `LuminKit` Widget Page (`pages[1]`), verified `LK Metric`, `LK Card`, and **ABI 1.3 custom canvas `demo_custom`** (`Custom` / `60%` / bar / `+20%` & `Open` buttons), single-tap live metric refresh (`42 -> 43`), long-press & `LK Card` Flashlight launches, **`+20%` live node patch (`WIDGET_ACTION key=demo_custom code=10 val=80 rc=0`, visual `80%` & bar expansion)**, **`Open` button Flashlight launch (`WIDGET_ACTION key=demo_custom code=11 open_rc=0`)**, and Control Center remaining intact (`widget-08-cc-intact.png`). Evidence: `/Volumes/Yulimfish/tmp/luminkit-emu/wave2b-211-r4/run.json`.
+  - **Widget Page Walk & 23-Widget Showcase (`--widget-walk`, `--showcase-walk`)**: Verified `pages[1]` `demo_metric`/`demo_card`/`demo_custom` (`/Volumes/Yulimfish/tmp/luminkit-emu/wave2b-211-r4/run.json`) and **ABI 1.4 gradients + `LUMINKIT_WNODE_DRAW` across all 23 replicated built-in system widgets (`SHOWCASE_SUITE=1..5`)** (`/Volumes/Yulimfish/tmp/luminkit-emu/abi14-showcase-211-r2/run.json`).
 - **Boundary**: Emulator-level evidence only; physical device verification remains `NOT_PROBED`.

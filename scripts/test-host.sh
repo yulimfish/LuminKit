@@ -27,6 +27,7 @@ fi
     "$ROOT/src/manager_ui.c" \
     "$ROOT/src/target_adapter.c" \
     "$ROOT/src/widget_layout.c" \
+    "$ROOT/src/widget_draw.c" \
     "$SDK/runtime/control/canopus_control.c" \
     "$SDK/runtime/ui/canopus_ui.c" \
     "$ROOT/tests/host/test_luminkit.c" \

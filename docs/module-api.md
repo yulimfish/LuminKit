@@ -6,9 +6,10 @@ Other Canopus ABI 2 modules (C or Rust) call LuminKit without linking against Lu
 
 Include LuminKit's public headers from `LuminKit/include/`:
 
-- `luminkit_abi.h` — binary ABI v1.3 types, constants, error codes, bus topics, and `struct luminkit_service_v1`.
+- `luminkit_abi.h` — binary ABI v1.4 types, constants, error codes, bus topics, gradient & 2D draw descriptors, and `struct luminkit_service_v1`.
 - `luminkit_client.h` — header-only C helper for discovery, lifecycle event binding, and typed calls.
-- `luminkit_widget_dsl.h` — header-only C builder & node-patch DSL for ABI 1.3 free-form declarative widgets.
+- `luminkit_widget_dsl.h` — header-only C builder, gradient, 2D draw-command, and node-patch DSL for ABI 1.4 widgets.
+- `luminkit_widget_presets.h` — parameterized replicator builders for all 25 `p67` / 23 `q66` built-in system widgets.
 
 In your consumer module's `Canopus.toml`:
 
@@ -114,26 +115,29 @@ Key rules:
 - Interactive callbacks: set `LUMINKIT_WIDGET_FLAG_INTERACTIVE` and `on_action(widget_id, action_code, user_data)` to receive `LUMINKIT_WIDGET_ACTION_CLICK` (`0u`) and `LUMINKIT_WIDGET_ACTION_LONG_PRESS` (`1u`) on the LVGL UI thread (e.g., to update the widget live via `luminkit_widget_update()` or open a destination page via `luminkit_open_page()`).
 - Set `LUMINKIT_WIDGET_FLAG_DRY_RUN` to test registration/update/unregistration against the in-memory slot registry without mounting a native widget card.
 
-#### 4.1.2 Free-Form Declarative Widget Canvases (ABI 1.3)
+#### 4.1.2 Free-Form Declarative Widget Canvases, Gradients & 2D Draw (ABI 1.3 / 1.4)
 
-Creators can query display geometry and construct fully custom multi-node widgets using [`include/luminkit_widget_dsl.h`](../include/luminkit_widget_dsl.h):
+Creators can query display geometry and construct fully custom multi-node widgets using [`include/luminkit_widget_dsl.h`](../include/luminkit_widget_dsl.h) (plus ready-made parameterized system replicators in [`include/luminkit_widget_presets.h`](../include/luminkit_widget_presets.h)):
 
-- `luminkit_widget_query_metrics(&s_lk, &metrics)` -> inspect active target `screen_width`, `screen_height`, `deck_width` (`326` on `p67`, `196` on `q66`), `default_card_radius`, `max_nodes_per_widget` (`16`), and shared `node_pool_free` / `node_pool_capacity` (`48`).
+- `luminkit_widget_query_metrics(&s_lk, &metrics)` -> inspect active target `screen_width`, `screen_height`, `deck_width` (`326` on `p67`, `196` on `q66`), `default_card_radius`, `max_nodes_per_widget` (`16`), and shared `node_pool_free` / `node_pool_capacity` (`96`).
 - **Attaching a canvas** (either method works):
   - **Inline during registration/update**: pass `wdesc.layout_kind = LUMINKIT_WIDGET_LAYOUT_CUSTOM`, `wdesc.payload = &canvas`, `wdesc.payload_len = sizeof(canvas)` (with `canvas.magic == LUMINKIT_MAGIC_WIDGET_CANVAS`).
   - **Separate call**: `luminkit_widget_set_canvas(&s_lk, widget_id, &canvas)`.
-- **Card container & deck packing** (`struct luminkit_widget_canvas_v1`):
+- **Card container, native gradients & deck packing** (`struct luminkit_widget_canvas_v1`):
   - `width` / `height` accept pixels, `LUMINKIT_WCOORD_PCT(1..100)`, or `LUMINKIT_WCOORD_AUTO` (full `deck_width` / `size_class` default height).
-  - Style: `bg_color` (`0x00RRGGBB`), `bg_opa`, `radius`, `border_color`, `border_width`, `border_opa`, `pad_top`/`pad_right`/`pad_bottom`/`pad_left`, `margin_bottom`.
+  - Style & linear gradients: `bg_color`, `bg_opa`, `radius`, `luminkit_canvas_set_gradient(&canvas, grad_color, LUMINKIT_WGRAD_VER | LUMINKIT_WGRAD_HOR, main_stop, grad_stop)`, `border_color`, `border_width`, `border_opa`, `pad_*`, `margin_bottom`.
   - Flags: `LUMINKIT_WCANVAS_FLAG_INLINE` allows narrow cards (e.g. `LUMINKIT_WCOORD_PCT(48)`) to pack side-by-side on one row when they fit within `deck_width`; `LUMINKIT_WCANVAS_FLAG_NO_CLIP` disables corner clipping.
 - **Hierarchical layout & positioning**:
-  - `nodes[]` holds up to `LUMINKIT_WIDGET_MAX_NODES` (`16`) nodes, sharing `LUMINKIT_WIDGET_NODE_POOL_MAX` (`48`) slots across active custom widgets. Every `parent_index` must satisfy `-1 <= parent_index < current_index` and reference a `LUMINKIT_WNODE_BOX`.
+  - `nodes[]` holds up to `LUMINKIT_WIDGET_MAX_NODES` (`16`) nodes, sharing `LUMINKIT_WIDGET_NODE_POOL_MAX` (`96`) slots across active custom widgets. Every `parent_index` must satisfy `-1 <= parent_index < current_index` and reference a `LUMINKIT_WNODE_BOX`.
   - Container `layout_mode` (on canvas root or any `BOX`): `LUMINKIT_WLAYOUT_ABSOLUTE` (9-point anchors `LUMINKIT_WALIGN_*` + signed `x`/`y`), `COLUMN`, `ROW`, or `GRID` (`grid_cols` 1..6, `gap`, `row_gap`, `cross_align` `START`/`CENTER`/`END`).
-- **Node types & interaction**:
-  - `LUMINKIT_WNODE_BOX` (nested container/panel), `LABEL` (`WFONT_SMALL`/`MEDIUM`/`LARGE`, `WTALIGN_LEFT`/`CENTER`/`RIGHT`), `IMAGE` (LVGL asset path + `scale_x`/`scale_y` where `256 = 1.0x`), `BAR` (`value_min`/`value_max`/`value_cur`, track & fill colors), `BUTTON` (clickable styled pill with centered label).
+- **Node types, gradients & 2D vector drawing (`LUMINKIT_WNODE_DRAW`)**:
+  - `LUMINKIT_WNODE_BOX` (nested container + gradient), `LABEL` (`WFONT_SMALL`/`MEDIUM`/`LARGE`, `WTALIGN_LEFT`/`CENTER`/`RIGHT`), `IMAGE` (LVGL asset path + `scale_x`/`scale_y` where `256 = 1.0x`), `BAR` (`value_min`/`value_max`/`value_cur`, track & gradient indicator), `BUTTON` (clickable gradient pill with centered label), and `LUMINKIT_WNODE_DRAW` (anti-aliased vector canvas rendered in fixed-point ARGB8888 via [`src/widget_draw.c`](../src/widget_draw.c)).
+  - Attach `struct luminkit_draw_cmd_v1 draws[LUMINKIT_WIDGET_MAX_DRAW_CMDS]` via `luminkit_canvas_set_draw_storage(&canvas, draws)` and compose up to `16` draw commands per widget (`GRAD_RECT`, `RADIAL_GLOW`, `LINE` with optional dash/gradient, `POLYLINE` with `AREA_FILL`/`DOTS`/`NORM_1000`, `ARC` with gradient/track/round caps, `BARS` with `BAR_RANGE`/`STAGE_PALETTE`, and `CIRCLE`).
   - Set `click_action` / `long_press_action` (e.g. `10u`, `11u`) via `luminkit_canvas_add_button()` or `luminkit_node_set_actions()`; taps dispatch directly to `wdesc.on_action(widget_id, action_code, user_data)` on the UI thread.
 - **Live partial updates**:
   - `luminkit_widget_patch_nodes(&s_lk, widget_id, &patch)` updates specific nodes by non-zero `node_id` without rebuilding the LVGL tree (`LUMINKIT_WPATCH_TEXT`, `BAR_VALUE`, `BAR_RANGE`, `BG_COLOR`, `FG_COLOR`, `BORDER`, `OPA`, `HIDDEN`, `GEOMETRY`, `SCALE`).
+- **Built-in System Presets (`luminkit_widget_presets.h`)**:
+  - Parameterized builders for all 25 built-in `p67` / 23 `q66` widgets (`activities`, `heartrate`, `sleep`, `spo2`, `stress`, `weather`, `breath`, `sport`, `sport_record`, `sport_course`, `calendar`, `alarm`, `stopwatch`, `timer`, `worldclock`, `music`, `compass`, `womenhealth`, `per_calendar`, `aivs`, `alipay`, `wxpay`, `nfccard`, plus `p67`-exclusive `battery` & `mijia`).
 
 Example using `luminkit_widget_dsl.h`:
 

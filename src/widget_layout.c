@@ -131,16 +131,27 @@ int32_t luminkit_widget_canvas_validate(const struct luminkit_widget_canvas_v1 *
     if (canvas->layout_mode > LUMINKIT_WLAYOUT_GRID ||
         canvas->cross_align > LUMINKIT_WCROSS_END ||
         canvas->grid_cols > 6u ||
-        canvas->node_count > LUMINKIT_WIDGET_MAX_NODES) {
+        canvas->bg_grad_dir > LUMINKIT_WGRAD_DIAG_BL_TR ||
+        canvas->node_count > LUMINKIT_WIDGET_MAX_NODES ||
+        canvas->draw_cmd_count > LUMINKIT_WIDGET_MAX_DRAW_CMDS) {
         return LUMINKIT_ERR_ARGUMENT;
     }
     if (canvas->node_count > 0u && canvas->nodes == 0) {
         return LUMINKIT_ERR_ARGUMENT;
     }
+    if (canvas->draw_cmd_count > 0u && canvas->draw_cmds == 0) {
+        return LUMINKIT_ERR_ARGUMENT;
+    }
+    for (i = 0u; i < canvas->draw_cmd_count; i++) {
+        if (canvas->draw_cmds[i].op < LUMINKIT_DRAW_GRAD_RECT ||
+            canvas->draw_cmds[i].op > LUMINKIT_DRAW_CIRCLE) {
+            return LUMINKIT_ERR_ARGUMENT;
+        }
+    }
 
     for (i = 0u; i < canvas->node_count; i++) {
         const struct luminkit_widget_node_v1 *n = &canvas->nodes[i];
-        if (n->type < LUMINKIT_WNODE_BOX || n->type > LUMINKIT_WNODE_BUTTON) {
+        if (n->type < LUMINKIT_WNODE_BOX || n->type > LUMINKIT_WNODE_DRAW) {
             return LUMINKIT_ERR_ARGUMENT;
         }
         if (n->parent_index < -1) {
@@ -156,8 +167,13 @@ int32_t luminkit_widget_canvas_validate(const struct luminkit_widget_canvas_v1 *
             n->layout_mode > LUMINKIT_WLAYOUT_GRID ||
             n->cross_align > LUMINKIT_WCROSS_END ||
             n->grid_cols > 6u ||
+            n->bg_grad_dir > LUMINKIT_WGRAD_DIAG_BL_TR ||
             n->font_size > LUMINKIT_WFONT_LARGE ||
             n->text_align > LUMINKIT_WTALIGN_RIGHT) {
+            return LUMINKIT_ERR_ARGUMENT;
+        }
+        if (n->type == LUMINKIT_WNODE_DRAW &&
+            ((uint32_t)n->draw_start + (uint32_t)n->draw_count > canvas->draw_cmd_count)) {
             return LUMINKIT_ERR_ARGUMENT;
         }
         if (!valid_cstr(n->text, LUMINKIT_WIDGET_NODE_TEXT_MAX)) {

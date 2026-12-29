@@ -3,6 +3,7 @@
     <text class="title">LuminKit QuickApp Demo</text>
     <text class="status">{{ statusText }}</text>
     <input class="btn" type="button" value="Query Caps" onclick="onQueryCaps" />
+    <input class="btn" type="button" value="Register HeartRate Widget" onclick="onRegisterWidget" />
     <input class="btn" type="button" value="Post Notify" onclick="onPostNotify" />
   </div>
 </template>
@@ -24,6 +25,20 @@ export default {
     }
     const caps = luminkit.getCapabilities();
     this.statusText = `${caps.targetId} ABI ${caps.abiMajor}.${caps.abiMinor}`;
+  },
+  onRegisterWidget() {
+    if (!luminkit) {
+      this.statusText = 'LuminKit Feature unavailable';
+      return;
+    }
+    luminkit.widget.register({
+      key: 'qa_hr_preset',
+      layout: 'custom',
+      preset: 'heartrate',
+      params: { title: '心率', bpmText: '76次/分', rangeText: '最低58 最高112' },
+      success: (res) => { this.statusText = `Widget #${res.id}`; },
+      fail: (err, code) => { this.statusText = `Error ${code}: ${err}`; }
+    });
   },
   onPostNotify() {
     if (!luminkit) {

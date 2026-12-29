@@ -28,7 +28,7 @@ extern "C" {
 /* -------------------------------------------------------------------------- */
 
 #define LUMINKIT_ABI_MAJOR 1u
-#define LUMINKIT_ABI_MINOR 3u
+#define LUMINKIT_ABI_MINOR 4u
 
 #define LUMINKIT_MAGIC_SERVICE       UINT32_C(0x314B4D4C) /* "LMK1" */
 #define LUMINKIT_MAGIC_DISCOVER      UINT32_C(0x444B4D4C) /* "LMKD" */
@@ -83,8 +83,10 @@ extern "C" {
 #define LUMINKIT_MAX_TILES             16u
 #define LUMINKIT_MAX_NOTIFS            16u
 #define LUMINKIT_WIDGET_MAX_NODES      16u
-#define LUMINKIT_WIDGET_NODE_POOL_MAX  48u
+#define LUMINKIT_WIDGET_NODE_POOL_MAX  96u
 #define LUMINKIT_WIDGET_NODE_TEXT_MAX  96u
+#define LUMINKIT_WIDGET_MAX_DRAW_CMDS  16u
+#define LUMINKIT_WIDGET_DRAW_POOL_MAX  96u
 
 /* -------------------------------------------------------------------------- */
 /* Capability & Backend Readiness Model                                       */
@@ -226,6 +228,47 @@ enum luminkit_widget_node_type {
     LUMINKIT_WNODE_IMAGE  = 3u,
     LUMINKIT_WNODE_BAR    = 4u,
     LUMINKIT_WNODE_BUTTON = 5u,
+    LUMINKIT_WNODE_DRAW   = 6u,
+};
+
+enum luminkit_widget_grad_dir {
+    LUMINKIT_WGRAD_NONE       = 0u,
+    LUMINKIT_WGRAD_VER        = 1u,
+    LUMINKIT_WGRAD_HOR        = 2u,
+    LUMINKIT_WGRAD_DIAG_TL_BR = 3u,
+    LUMINKIT_WGRAD_DIAG_BL_TR = 4u,
+};
+
+enum luminkit_draw_op {
+    LUMINKIT_DRAW_GRAD_RECT   = 1u,
+    LUMINKIT_DRAW_RADIAL_GLOW = 2u,
+    LUMINKIT_DRAW_LINE        = 3u,
+    LUMINKIT_DRAW_POLYLINE    = 4u,
+    LUMINKIT_DRAW_ARC         = 5u,
+    LUMINKIT_DRAW_BARS        = 6u,
+    LUMINKIT_DRAW_CIRCLE      = 7u,
+};
+
+#define LUMINKIT_DRAW_FLAG_AREA_FILL     (1u << 0)
+#define LUMINKIT_DRAW_FLAG_DOTS          (1u << 1)
+#define LUMINKIT_DRAW_FLAG_ROUND_CAP     (1u << 2)
+#define LUMINKIT_DRAW_FLAG_BAR_RANGE     (1u << 3)
+#define LUMINKIT_DRAW_FLAG_STAGE_PALETTE (1u << 4)
+#define LUMINKIT_DRAW_FLAG_NORM_1000     (1u << 5) /* pts x,y in 0..1000 scaled to draw node w,h */
+
+struct luminkit_draw_cmd_v1 {
+    uint8_t op;          /* enum luminkit_draw_op */
+    uint8_t flags;       /* LUMINKIT_DRAW_FLAG_* */
+    uint8_t stroke_width;
+    uint8_t radius;
+    uint8_t opa0;        /* 0 => 255 for LINE/ARC/POLYLINE/BARS/CIRCLE, explicit 0..255 via param if needed */
+    uint8_t opa1;        /* 0 => inherit opa0 (or 0 for GLOW outer edge when GLOW_FADE set) */
+    uint8_t count;       /* POLYLINE points (2..8) or BARS count (1..8) */
+    uint8_t param;       /* GRAD_RECT dir / ARC track opa / BARS gap px / GLOW edge alpha */
+    uint32_t color0;     /* primary 0x00RRGGBB */
+    uint32_t color1;     /* secondary/gradient end 0x00RRGGBB */
+    uint32_t color2;     /* track/area fill 0x00RRGGBB */
+    int16_t pts[16];     /* op-specific coordinates / values */
 };
 
 enum luminkit_widget_font_size {
@@ -297,6 +340,14 @@ struct luminkit_widget_node_v1 {
     int32_t value_max;          /* BAR max (0 => 100 when min==0) */
     int32_t value_cur;          /* BAR current value */
     char text[LUMINKIT_WIDGET_NODE_TEXT_MAX]; /* LABEL/BUTTON UTF-8 or IMAGE path */
+    /* Added in ABI 1.4: native gradients & 2D vector draw slice */
+    uint32_t bg_grad_color;     /* 0x00RRGGBB */
+    uint8_t bg_grad_dir;        /* enum luminkit_widget_grad_dir */
+    uint8_t bg_main_stop;       /* 0..255 */
+    uint8_t bg_grad_stop;       /* 0..255 (0 => 255) */
+    uint8_t reserved_grad;
+    uint16_t draw_start;        /* DRAW: start index in canvas->draw_cmds */
+    uint16_t draw_count;        /* DRAW: number of commands */
 };
 
 struct luminkit_widget_canvas_v1 {
@@ -321,9 +372,16 @@ struct luminkit_widget_canvas_v1 {
     uint8_t row_gap;
     uint8_t grid_cols;
     uint8_t margin_bottom;
-    uint8_t reserved[2];
+    uint8_t bg_grad_dir;   /* ABI 1.4: enum luminkit_widget_grad_dir */
+    uint8_t bg_main_stop;  /* ABI 1.4: 0..255 */
     uint32_t node_count;
     const struct luminkit_widget_node_v1 *nodes;
+    /* Added in ABI 1.4: card gradient & vector draw list */
+    uint32_t bg_grad_color;
+    uint8_t bg_grad_stop;  /* 0 => 255 */
+    uint8_t reserved_v14[3];
+    uint32_t draw_cmd_count;
+    const struct luminkit_draw_cmd_v1 *draw_cmds;
 };
 
 struct luminkit_widget_node_patch_v1 {

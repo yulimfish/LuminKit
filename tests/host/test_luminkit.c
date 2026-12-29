@@ -21,7 +21,9 @@
 #include "luminkit_quickapp.h"
 #include "luminkit_target.h"
 #include "luminkit_widget_dsl.h"
+#include "luminkit_widget_draw.h"
 #include "luminkit_widget_layout.h"
+#include "luminkit_widget_presets.h"
 
 extern void luminkit_host_set_target_adapter(const struct luminkit_target_adapter *a);
 extern const struct canopus_module_descriptor_v1 *luminkit_host_descriptor(void);
@@ -1519,6 +1521,150 @@ static void test_widget_canvas_api_and_patch(void)
     luminkit_host_set_target_adapter(0);
 }
 
+static void test_widget_draw_rasterizer_and_presets(void)
+{
+    uint32_t px[120 * 80];
+    struct luminkit_draw_cmd_v1 draws[LUMINKIT_WIDGET_MAX_DRAW_CMDS];
+    struct luminkit_widget_node_v1 nodes[LUMINKIT_WIDGET_MAX_NODES];
+    struct luminkit_widget_canvas_v1 cv;
+    struct canopus_context_v1 ctx;
+    struct luminkit_client client;
+    struct luminkit_target_adapter native_adapter;
+    struct luminkit_widget_desc_v1 desc;
+    struct luminkit_widget_metrics_v1 metrics;
+    int32_t wid;
+    uint32_t i;
+    int non_zero = 0;
+
+    /* 1. Rasterize all 7 draw ops and confirm pixel output */
+    memset(draws, 0, sizeof(draws));
+    luminkit_canvas_init(&cv, nodes, 120, 80);
+    luminkit_canvas_set_draw_storage(&cv, draws);
+    {
+        int32_t drw = luminkit_canvas_add_draw(&cv, -1, 1u, 120, 80);
+        static const int16_t k_poly[8] = { 0, 800, 333, 300, 666, 600, 1000, 150 };
+        static const int16_t k_bars[4] = { 300, 700, 900, 500 };
+        assert(drw == 0);
+        assert(luminkit_draw_add_grad_rect(&cv, drw, 0, 0, 120, 80, 12u, LUMINKIT_WGRAD_DIAG_TL_BR,
+                                           0x00102030u, 255u, 0x00305070u, 255u) == 0);
+        assert(luminkit_draw_add_radial_glow(&cv, drw, 60, 40, 28,
+                                             0x00FF8800u, 220u, 0x00FF8800u, 0u, 0u) == 0);
+        assert(luminkit_draw_add_line(&cv, drw, 10, 70, 110, 70, 2u, 0x00FFFFFFu, 0x0000FF00u, 4, 2, 0u) == 0);
+        assert(luminkit_draw_add_polyline(&cv, drw, k_poly, 4u, 2u, 0x00FF3B5Cu, 0x00FFD43Bu,
+                                         0x00FF2D55u, 80u,
+                                         LUMINKIT_DRAW_FLAG_NORM_1000 | LUMINKIT_DRAW_FLAG_AREA_FILL |
+                                         LUMINKIT_DRAW_FLAG_DOTS) == 0);
+        assert(luminkit_draw_add_arc(&cv, drw, 25, 25, 16, 0, 240, 360, 4u,
+                                     0x0028CD41u, 0x000A84FFu, 0x00222222u, 180u,
+                                     LUMINKIT_DRAW_FLAG_ROUND_CAP) == 0);
+        assert(luminkit_draw_add_bars(&cv, drw, 65, 10, 45, 50, k_bars, 4u, 2u, 2u,
+                                     0x005E5CE6u, 0x0032ADE6u, LUMINKIT_DRAW_FLAG_STAGE_PALETTE) == 0);
+        assert(luminkit_draw_add_circle(&cv, drw, 95, 65, 6, 0u, 0x00FFFFFFu, 255u, 0u) == 0);
+        assert(luminkit_widget_canvas_validate(&cv) == LUMINKIT_OK);
+    }
+
+    luminkit_widget_draw_render(px, 120, 80, 120, draws, cv.draw_cmd_count);
+    for (i = 0u; i < 120u * 80u; i++) {
+        if ((px[i] >> 24) != 0u) non_zero++;
+    }
+    assert(non_zero > 5000);
+    /* Circle center at (95, 65) should be opaque white */
+    assert(px[65 * 120 + 95] == 0xFFFFFFFFu);
+
+    /* 2. Validate & register all 25 presets at both p67 (326px) and q66 (196px) */
+    fake_reset();
+    memset(&W, 0, sizeof(W));
+    luminkit_core_reset_for_test();
+    luminkit_host_set_target_adapter(0);
+    ctx = make_ctx("host-test", 0);
+    native_adapter = *luminkit_target_get();
+    native_adapter.info.widget_backend = LUMINKIT_BACKEND_NATIVE;
+    native_adapter.info.screen_width = 336u;
+    native_adapter.info.screen_height = 480u;
+    native_adapter.info.widget_deck_width = 326u;
+    native_adapter.info.widget_default_radius = 28u;
+    native_adapter.ops.widget_attach = mock_widget_attach;
+    native_adapter.ops.widget_refresh = mock_widget_refresh;
+    native_adapter.ops.widget_detach = mock_widget_detach;
+    native_adapter.ops.widget_canvas_sync = mock_widget_canvas_sync;
+    luminkit_host_set_target_adapter(&native_adapter);
+
+    assert(luminkit_core_activate(&ctx, luminkit_target_get()) == LUMINKIT_OK);
+    assert(luminkit_bus_start(&ctx) == LUMINKIT_OK);
+    assert(luminkit_client_discover(&ctx, &client) == LUMINKIT_OK);
+
+    {
+        static const uint16_t k_widths[2] = { 326u, 196u };
+        uint32_t wi;
+        for (wi = 0u; wi < 2u; wi++) {
+            uint16_t dw = k_widths[wi];
+            struct luminkit_resolved_canvas res;
+            uint32_t p_idx;
+
+            for (p_idx = 0u; p_idx < 25u; p_idx++) {
+                const struct luminkit_draw_cmd_v1 *stored_d = 0;
+                uint32_t stored_dc = 0u;
+                switch (p_idx) {
+                case 0:  luminkit_preset_activities(&cv, nodes, draws, dw, 0); break;
+                case 1:  luminkit_preset_heartrate(&cv, nodes, draws, dw, 0); break;
+                case 2:  luminkit_preset_sleep(&cv, nodes, draws, dw, 0); break;
+                case 3:  luminkit_preset_spo2(&cv, nodes, draws, dw, 0); break;
+                case 4:  luminkit_preset_stress(&cv, nodes, draws, dw, 0); break;
+                case 5:  luminkit_preset_weather(&cv, nodes, draws, dw, 0); break;
+                case 6:  luminkit_preset_breath(&cv, nodes, draws, dw, 0); break;
+                case 7:  luminkit_preset_sport(&cv, nodes, draws, dw, 0); break;
+                case 8:  luminkit_preset_sport_record(&cv, nodes, draws, dw, 0); break;
+                case 9:  luminkit_preset_sport_course(&cv, nodes, draws, dw, 0); break;
+                case 10: luminkit_preset_calendar(&cv, nodes, draws, dw, 0); break;
+                case 11: luminkit_preset_alarm(&cv, nodes, draws, dw, 0); break;
+                case 12: luminkit_preset_stopwatch(&cv, nodes, draws, dw, 0); break;
+                case 13: luminkit_preset_timer(&cv, nodes, draws, dw, 0); break;
+                case 14: luminkit_preset_worldclock(&cv, nodes, draws, dw, 0); break;
+                case 15: luminkit_preset_music(&cv, nodes, draws, dw, 0); break;
+                case 16: luminkit_preset_compass(&cv, nodes, draws, dw, 0); break;
+                case 17: luminkit_preset_womenhealth(&cv, nodes, draws, dw, 0); break;
+                case 18: luminkit_preset_per_calendar(&cv, nodes, draws, dw, 0); break;
+                case 19: luminkit_preset_aivs(&cv, nodes, draws, dw, 0); break;
+                case 20: luminkit_preset_alipay(&cv, nodes, draws, dw, 0); break;
+                case 21: luminkit_preset_wxpay(&cv, nodes, draws, dw, 0); break;
+                case 22: luminkit_preset_nfccard(&cv, nodes, draws, dw, 0); break;
+                case 23: luminkit_preset_battery(&cv, nodes, draws, dw, 0); break;
+                default: luminkit_preset_mijia(&cv, nodes, draws, dw, 0); break;
+                }
+                assert(luminkit_widget_canvas_validate(&cv) == LUMINKIT_OK);
+                luminkit_widget_layout_solve(&cv, nodes, cv.node_count, dw, 130, &res);
+                assert(res.card_w == (int32_t)dw);
+
+                memset(&desc, 0, sizeof(desc));
+                desc.struct_size = sizeof(desc);
+                desc.owner_id = "preset_test";
+                desc.widget_key = "preset_item";
+                desc.title = "Preset";
+                desc.size_class = LUMINKIT_WIDGET_SIZE_MEDIUM;
+                desc.layout_kind = LUMINKIT_WIDGET_LAYOUT_CUSTOM;
+                desc.flags = LUMINKIT_WIDGET_FLAG_INTERACTIVE;
+                desc.payload = &cv;
+                desc.payload_len = (uint32_t)sizeof(cv);
+                wid = luminkit_widget_register(&client, &desc);
+                assert(wid > 0);
+                stored_d = luminkit_core_widget_get_draw_cmds(wid, &stored_dc);
+                assert(stored_dc == cv.draw_cmd_count);
+                if (stored_dc > 0u) assert(stored_d != 0);
+                assert(luminkit_widget_unregister(&client, wid) == LUMINKIT_OK);
+            }
+        }
+    }
+
+    memset(&metrics, 0, sizeof(metrics));
+    metrics.struct_size = sizeof(metrics);
+    assert(luminkit_widget_query_metrics(&client, &metrics) == LUMINKIT_OK);
+    assert(metrics.node_pool_free == LUMINKIT_WIDGET_NODE_POOL_MAX);
+
+    luminkit_bus_stop(&ctx);
+    assert(luminkit_core_deactivate(&ctx) == LUMINKIT_OK);
+    luminkit_host_set_target_adapter(0);
+}
+
 int main(void)
 {
     test_lifecycle_and_target_guard();
@@ -1530,6 +1676,7 @@ int main(void)
     test_native_widget_dispatch();
     test_widget_layout_solver();
     test_widget_canvas_api_and_patch();
+    test_widget_draw_rasterizer_and_presets();
     printf("PASS: all LuminKit host tests passed\n");
     return 0;
 }

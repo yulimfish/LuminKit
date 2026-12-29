@@ -25,9 +25,10 @@ const caps = luminkit.getCapabilities();
 /*
 {
   abiMajor: 1,
-  abiMinor: 0,
+  abiMinor: 4,
   targetId: "xiaomi-band-10-pro-3.101.043",
   deviceFamily: "p67",
+  metrics: { screenWidth: 336, screenHeight: 480, deckWidth: 326, defaultRadius: 28 },
   backends: {
     widget: "stub" | "baseline" | "native" | "unsupported",
     notification: "stub" | "baseline" | "native" | "unsupported",
@@ -44,27 +45,51 @@ const caps = luminkit.getCapabilities();
 */
 ```
 
-### 2.2 Widgets (`luminkit.widget`)
+### 2.2 Widgets (`luminkit.widget`, ABI 1.4 Declarative Canvas, Gradients & 2D Draw)
 
 ```javascript
+// 1) Free-form declarative canvas with gradient + 2D vector drawCommands + presets
 luminkit.widget.register({
   key: 'weather_card',
-  title: 'Weather',
-  subtitle: '24°C Sunny',
-  iconPath: '/data/quickapp/files/com.example.app/icon.bin',
-  size: 'medium',          // 'compact' | 'medium' | 'large'
-  layout: 'card',          // 'card' | 'metric' | 'list' | 'custom'
-  refreshMs: 60000,
-  payload: '{"temp":24}',
+  title: '北京天气',
+  size: 'medium',
+  layout: 'custom',        // 'card' | 'metric' | 'list' | 'custom'
+  canvas: {
+    width: 'auto',         // 'auto' | '48%' | px
+    height: 134,
+    bgColor: 0x1C6DD0,
+    bgGradColor: 0x0D356B,
+    bgGradDir: 'ver',      // 'none' | 'ver' | 'hor'
+    radius: 26,
+    borderColor: 0x62AEFF,
+    borderWidth: 1,
+    padding: [10, 14, 10, 14],
+    layout: 'column',
+    gap: 4,
+    nodes: [
+      { id: 1, type: 'label', text: '北京 24°', fgColor: 0xFFFFFF },
+      {
+        id: 2, type: 'draw', width: 'auto', height: 42,
+        drawCmds: [
+          { op: 'radialGlow', cx: 260, cy: 18, r: 22, color0: 0xFFD43B, opa0: 240, color1: 0xFF922B, opa1: 0 },
+          { op: 'polyline', norm1000: true, areaFill: true, dots: true, strokeWidth: 3,
+            color0: 0xFFFFFF, color1: 0xFFE066, areaColor: 0xFFFFFF, areaOpa: 64,
+            pts: [0, 700, 200, 480, 400, 260, 600, 320, 800, 560, 1000, 740] }
+        ]
+      }
+    ]
+  },
+  // Or select a built-in system preset with parameterized data:
+  // preset: 'activities' | 'heartrate' | 'sleep' | 'spo2' | 'stress' | 'weather' | ...
   success(res) { /* { id: number } */ },
   fail(err, code) {}
 });
 
-luminkit.widget.update({
+luminkit.widget.patchNodes({
   id: 1,
-  title: 'Weather',
-  subtitle: '25°C Clear',
-  payload: '{"temp":25}',
+  patches: [
+    { nodeId: 1, text: '北京 25°' }
+  ],
   success() {},
   fail(err, code) {}
 });

@@ -81,6 +81,27 @@ static inline void luminkit_canvas_set_border(struct luminkit_widget_canvas_v1 *
     c->border_opa = border_opa;
 }
 
+static inline void luminkit_canvas_set_gradient(struct luminkit_widget_canvas_v1 *c,
+                                                uint32_t grad_color,
+                                                uint8_t grad_dir,
+                                                uint8_t main_stop,
+                                                uint8_t grad_stop)
+{
+    if (c == 0) return;
+    c->bg_grad_color = grad_color;
+    c->bg_grad_dir = grad_dir;
+    c->bg_main_stop = main_stop;
+    c->bg_grad_stop = grad_stop;
+}
+
+static inline void luminkit_canvas_set_draw_storage(struct luminkit_widget_canvas_v1 *c,
+                                                    struct luminkit_draw_cmd_v1 *draw_cmds)
+{
+    if (c == 0) return;
+    c->draw_cmds = draw_cmds;
+    c->draw_cmd_count = 0u;
+}
+
 static inline void luminkit_canvas_set_layout(struct luminkit_widget_canvas_v1 *c,
                                               uint8_t layout_mode,
                                               uint8_t cross_align,
@@ -338,6 +359,218 @@ static inline void luminkit_node_set_actions(struct luminkit_widget_canvas_v1 *c
     n->flags |= LUMINKIT_WNODE_FLAG_CLICKABLE;
     n->click_action = click_action;
     n->long_press_action = long_press_action;
+}
+
+static inline void luminkit_node_set_gradient(struct luminkit_widget_canvas_v1 *c,
+                                              int32_t node_idx,
+                                              uint32_t grad_color,
+                                              uint8_t grad_dir,
+                                              uint8_t main_stop,
+                                              uint8_t grad_stop)
+{
+    struct luminkit_widget_node_v1 *n;
+    if (c == 0 || c->nodes == 0 || node_idx < 0 || (uint32_t)node_idx >= c->node_count) return;
+    n = (struct luminkit_widget_node_v1 *)&c->nodes[node_idx];
+    n->bg_grad_color = grad_color;
+    n->bg_grad_dir = grad_dir;
+    n->bg_main_stop = main_stop;
+    n->bg_grad_stop = grad_stop;
+}
+
+static inline int32_t luminkit_canvas_add_draw(struct luminkit_widget_canvas_v1 *c,
+                                             int8_t parent_index,
+                                             uint16_t node_id,
+                                             int32_t w,
+                                             int32_t h)
+{
+    struct luminkit_widget_node_v1 *n = 0;
+    int32_t idx;
+    if (c == 0 || c->draw_cmds == 0) return -1;
+    idx = luminkit_canvas_alloc_node(c, LUMINKIT_WNODE_DRAW, parent_index, node_id, &n);
+    if (idx < 0) return -1;
+    n->w = w;
+    n->h = h;
+    n->draw_start = (uint16_t)c->draw_cmd_count;
+    n->draw_count = 0u;
+    return idx;
+}
+
+static inline struct luminkit_draw_cmd_v1 *luminkit_draw_alloc_cmd(
+    struct luminkit_widget_canvas_v1 *c,
+    int32_t draw_node_idx,
+    uint8_t op)
+{
+    struct luminkit_widget_node_v1 *n;
+    struct luminkit_draw_cmd_v1 *cmd;
+    if (c == 0 || c->nodes == 0 || c->draw_cmds == 0 ||
+        draw_node_idx < 0 || (uint32_t)draw_node_idx >= c->node_count ||
+        c->draw_cmd_count >= LUMINKIT_WIDGET_MAX_DRAW_CMDS) {
+        return 0;
+    }
+    n = (struct luminkit_widget_node_v1 *)&c->nodes[draw_node_idx];
+    if (n->type != LUMINKIT_WNODE_DRAW ||
+        (uint32_t)n->draw_start + (uint32_t)n->draw_count != c->draw_cmd_count) {
+        return 0;
+    }
+    cmd = (struct luminkit_draw_cmd_v1 *)&c->draw_cmds[c->draw_cmd_count++];
+    luminkit_dsl_zero(cmd, sizeof(*cmd));
+    cmd->op = op;
+    n->draw_count++;
+    return cmd;
+}
+
+static inline int32_t luminkit_draw_add_grad_rect(struct luminkit_widget_canvas_v1 *c,
+                                                  int32_t draw_node_idx,
+                                                  int16_t x, int16_t y,
+                                                  int16_t w, int16_t h,
+                                                  uint8_t radius,
+                                                  uint8_t grad_dir,
+                                                  uint32_t color0, uint8_t opa0,
+                                                  uint32_t color1, uint8_t opa1)
+{
+    struct luminkit_draw_cmd_v1 *cmd =
+        luminkit_draw_alloc_cmd(c, draw_node_idx, LUMINKIT_DRAW_GRAD_RECT);
+    if (cmd == 0) return -1;
+    cmd->pts[0] = x; cmd->pts[1] = y; cmd->pts[2] = w; cmd->pts[3] = h;
+    cmd->radius = radius;
+    cmd->param = grad_dir;
+    cmd->color0 = color0; cmd->opa0 = opa0;
+    cmd->color1 = color1; cmd->opa1 = opa1;
+    return 0;
+}
+
+static inline int32_t luminkit_draw_add_radial_glow(struct luminkit_widget_canvas_v1 *c,
+                                                    int32_t draw_node_idx,
+                                                    int16_t cx, int16_t cy, int16_t r,
+                                                    uint32_t color0, uint8_t opa0,
+                                                    uint32_t color1, uint8_t opa1,
+                                                    uint8_t flags)
+{
+    struct luminkit_draw_cmd_v1 *cmd =
+        luminkit_draw_alloc_cmd(c, draw_node_idx, LUMINKIT_DRAW_RADIAL_GLOW);
+    if (cmd == 0) return -1;
+    cmd->flags = flags;
+    cmd->pts[0] = cx; cmd->pts[1] = cy; cmd->pts[2] = r;
+    cmd->color0 = color0; cmd->opa0 = opa0;
+    cmd->color1 = color1; cmd->opa1 = opa1;
+    return 0;
+}
+
+static inline int32_t luminkit_draw_add_line(struct luminkit_widget_canvas_v1 *c,
+                                             int32_t draw_node_idx,
+                                             int16_t x0, int16_t y0,
+                                             int16_t x1, int16_t y1,
+                                             uint8_t stroke_width,
+                                             uint32_t color0, uint32_t color1,
+                                             int16_t dash_len, int16_t dash_gap,
+                                             uint8_t flags)
+{
+    struct luminkit_draw_cmd_v1 *cmd =
+        luminkit_draw_alloc_cmd(c, draw_node_idx, LUMINKIT_DRAW_LINE);
+    if (cmd == 0) return -1;
+    cmd->flags = flags | LUMINKIT_DRAW_FLAG_ROUND_CAP;
+    cmd->stroke_width = stroke_width;
+    cmd->opa0 = 255u; cmd->opa1 = 255u;
+    cmd->color0 = color0; cmd->color1 = color1;
+    cmd->pts[0] = x0; cmd->pts[1] = y0;
+    cmd->pts[2] = x1; cmd->pts[3] = y1;
+    cmd->pts[4] = dash_len; cmd->pts[5] = dash_gap;
+    return 0;
+}
+
+static inline int32_t luminkit_draw_add_polyline(struct luminkit_widget_canvas_v1 *c,
+                                                 int32_t draw_node_idx,
+                                                 const int16_t *xy_pairs,
+                                                 uint8_t point_count,
+                                                 uint8_t stroke_width,
+                                                 uint32_t color0, uint32_t color1,
+                                                 uint32_t area_color, uint8_t area_opa,
+                                                 uint8_t flags)
+{
+    struct luminkit_draw_cmd_v1 *cmd;
+    uint8_t i;
+    if (xy_pairs == 0 || point_count < 2u || point_count > 8u) return -1;
+    cmd = luminkit_draw_alloc_cmd(c, draw_node_idx, LUMINKIT_DRAW_POLYLINE);
+    if (cmd == 0) return -1;
+    cmd->flags = flags;
+    cmd->stroke_width = stroke_width;
+    cmd->opa0 = 255u;
+    cmd->opa1 = area_opa;
+    cmd->count = point_count;
+    cmd->color0 = color0;
+    cmd->color1 = color1;
+    cmd->color2 = area_color;
+    for (i = 0u; i < (uint8_t)(point_count * 2u); i++) {
+        cmd->pts[i] = xy_pairs[i];
+    }
+    return 0;
+}
+
+static inline int32_t luminkit_draw_add_arc(struct luminkit_widget_canvas_v1 *c,
+                                            int32_t draw_node_idx,
+                                            int16_t cx, int16_t cy, int16_t radius,
+                                            int16_t start_deg, int16_t sweep_deg,
+                                            int16_t track_sweep_deg,
+                                            uint8_t stroke_width,
+                                            uint32_t color0, uint32_t color1,
+                                            uint32_t track_color, uint8_t track_opa,
+                                            uint8_t flags)
+{
+    struct luminkit_draw_cmd_v1 *cmd =
+        luminkit_draw_alloc_cmd(c, draw_node_idx, LUMINKIT_DRAW_ARC);
+    if (cmd == 0) return -1;
+    cmd->flags = flags;
+    cmd->stroke_width = stroke_width;
+    cmd->opa0 = 255u; cmd->opa1 = 255u;
+    cmd->param = track_opa;
+    cmd->color0 = color0; cmd->color1 = color1; cmd->color2 = track_color;
+    cmd->pts[0] = cx; cmd->pts[1] = cy; cmd->pts[2] = radius;
+    cmd->pts[3] = start_deg; cmd->pts[4] = sweep_deg; cmd->pts[5] = track_sweep_deg;
+    return 0;
+}
+
+static inline int32_t luminkit_draw_add_bars(struct luminkit_widget_canvas_v1 *c,
+                                             int32_t draw_node_idx,
+                                             int16_t x, int16_t y, int16_t w, int16_t h,
+                                             const int16_t *vals, uint8_t bar_count,
+                                             uint8_t gap_px, uint8_t radius,
+                                             uint32_t color0, uint32_t color1,
+                                             uint8_t flags)
+{
+    struct luminkit_draw_cmd_v1 *cmd;
+    uint8_t i;
+    if (vals == 0 || bar_count == 0u || bar_count > 8u) return -1;
+    cmd = luminkit_draw_alloc_cmd(c, draw_node_idx, LUMINKIT_DRAW_BARS);
+    if (cmd == 0) return -1;
+    cmd->flags = flags;
+    cmd->radius = radius;
+    cmd->opa0 = 255u; cmd->opa1 = 255u;
+    cmd->count = bar_count;
+    cmd->param = gap_px;
+    cmd->color0 = color0; cmd->color1 = color1;
+    cmd->pts[0] = x; cmd->pts[1] = y; cmd->pts[2] = w; cmd->pts[3] = h;
+    for (i = 0u; i < bar_count; i++) {
+        cmd->pts[4u + i] = vals[i];
+    }
+    return 0;
+}
+
+static inline int32_t luminkit_draw_add_circle(struct luminkit_widget_canvas_v1 *c,
+                                               int32_t draw_node_idx,
+                                               int16_t cx, int16_t cy, int16_t r,
+                                               uint8_t stroke_width,
+                                               uint32_t color0, uint8_t opa0,
+                                               uint8_t flags)
+{
+    struct luminkit_draw_cmd_v1 *cmd =
+        luminkit_draw_alloc_cmd(c, draw_node_idx, LUMINKIT_DRAW_CIRCLE);
+    if (cmd == 0) return -1;
+    cmd->flags = flags;
+    cmd->stroke_width = stroke_width;
+    cmd->opa0 = opa0;
+    cmd->color0 = color0;
+    cmd->pts[0] = cx; cmd->pts[1] = cy; cmd->pts[2] = r;
+    return 0;
 }
 
 /* -------------------------------------------------------------------------- */

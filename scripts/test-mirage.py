@@ -231,6 +231,50 @@ def make_preview_png(path, w=212, h=520):
     )
 
 
+def stitch_collage_png(grid_paths, out_path, cols, pad=12):
+    tiles = []
+    max_w = 0
+    max_h = 0
+    for p in grid_paths:
+        rows, bpp = decode_png_rows(p)
+        tw = len(rows[0]) // bpp
+        th = len(rows)
+        tiles.append((tw, th, bpp, rows))
+        if tw > max_w:
+            max_w = tw
+        if th > max_h:
+            max_h = th
+    if not tiles:
+        return
+    num_rows = (len(tiles) + cols - 1) // cols
+    out_w = cols * max_w + (cols + 1) * pad
+    out_h = num_rows * max_h + (num_rows + 1) * pad
+    bg = bytes([11, 15, 23])
+    canvas = [bytearray(bg * out_w) for _ in range(out_h)]
+    for idx, (tw, th, bpp, rows) in enumerate(tiles):
+        r_idx = idx // cols
+        c_idx = idx % cols
+        ox = pad + c_idx * (max_w + pad)
+        oy = pad + r_idx * (max_h + pad)
+        for y in range(th):
+            dst = canvas[oy + y]
+            src = rows[y]
+            if bpp == 3:
+                dst[ox * 3:(ox + tw) * 3] = src
+            else:
+                for x in range(tw):
+                    dst[(ox + x) * 3:(ox + x) * 3 + 3] = src[x * 4:x * 4 + 3]
+    raw = b"".join(b"\0" + bytes(r) for r in canvas)
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    out_path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", out_w, out_h, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw, level=6))
+        + chunk(b"IEND", b"")
+    )
+
+
 def package_face(packager, src_dir, package_id, out_bin):
     make_preview_png(src_dir / "preview.png")
     subprocess.run([
@@ -354,6 +398,10 @@ def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
         i18n_file = stage / "luminkit/resources/common/i18n.bin"
         if i18n_file.is_file():
             uploads.append((i18n_file, "/canopus/m.luminkit/i18n.bin"))
+        if args.showcase_walk:
+            sc_mode = stage / "showcase.mode"
+            sc_mode.write_text("1", encoding="ascii")
+            uploads.append((sc_mode, "/canopus/m.luminkit_demo/showcase.mode"))
 
         for local, remote in uploads:
             run_ctl(miragectl, args.library, "fs", "put", device, "nand_data", local, remote)
@@ -595,6 +643,73 @@ def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
 
             record["widget_walk"] = "passed"
             record["widget_shots_dir"] = str(shots)
+        elif args.showcase_walk:
+            shots = work / "showcase-shots"
+            shots.mkdir(parents=True, exist_ok=True)
+
+            def stake(name):
+                p = shots / f"{name}.png"
+                run_ctl(miragectl, args.library, "screenshot", device, p)
+                return p
+
+            def find_p67_pager_btn(path):
+                rows, bpp = decode_png_rows(path)
+                ys = [
+                    y for y in range(40, len(rows) - 20)
+                    if rows[y][240 * bpp] >= 190 and rows[y][240 * bpp + 1] >= 100 and rows[y][240 * bpp + 2] < 60
+                    and rows[y][40 * bpp] < 55 and rows[y][40 * bpp + 1] < 60 and rows[y][40 * bpp + 2] < 75
+                ]
+                return ys[len(ys) // 2] if len(ys) >= 10 else None
+
+            run_ctl(miragectl, args.library, "tap", device, 168, 240, check=False)
+            time.sleep(0.8)
+            run_ctl(miragectl, args.library, "swipe", device, 310, 240, 20, 240, 300)
+            time.sleep(1.5)
+
+            pager_y = None
+            for k in range(8):
+                s_find = stake(f"find-{k}")
+                pager_y = find_p67_pager_btn(s_find)
+                if pager_y is not None:
+                    break
+                run_ctl(miragectl, args.library, "swipe", device, 168, 410, 168, 120, 350)
+                time.sleep(1.0)
+            if pager_y is None:
+                raise RuntimeError("p67 showcase pager widget not found after scrolling")
+
+            all_frames = []
+            for suite in range(1, 6):
+                if pager_y is not None and pager_y > 120:
+                    run_ctl(miragectl, args.library, "swipe", device, 168, 360, 168, 250, 280)
+                    time.sleep(0.8)
+                    pager_y = find_p67_pager_btn(stake(f"suite{suite}-align")) or pager_y
+                all_frames.append(stake(f"suite{suite}-p0"))
+                run_ctl(miragectl, args.library, "swipe", device, 168, 400, 168, 120, 350)
+                time.sleep(1.0)
+                all_frames.append(stake(f"suite{suite}-p1"))
+                run_ctl(miragectl, args.library, "swipe", device, 168, 400, 168, 110, 350)
+                time.sleep(1.0)
+                all_frames.append(stake(f"suite{suite}-p2"))
+                if suite < 5:
+                    btn_y = None
+                    for u in range(5):
+                        run_ctl(miragectl, args.library, "swipe", device, 168, 120, 168, 410, 350)
+                        time.sleep(1.0)
+                        s_chk = stake(f"suite{suite}-top-{u}")
+                        btn_y = find_p67_pager_btn(s_chk)
+                        if btn_y is not None:
+                            break
+                    if btn_y is None:
+                        raise RuntimeError(f"p67 showcase pager disappeared after suite {suite}")
+                    run_ctl(miragectl, args.library, "tap", device, 240, btn_y)
+                    time.sleep(1.8)
+                    pager_y = btn_y
+
+            collage = shots / "p67-all-25-widgets.png"
+            stitch_collage_png(all_frames, collage, cols=3, pad=12)
+            record["showcase_walk"] = "passed"
+            record["showcase_collage"] = str(collage)
+            record["showcase_shots_dir"] = str(shots)
         else:
             record["status_final"] = drv("status")
 
@@ -632,6 +747,11 @@ def test_p67_043(args, miragectl, canopus_root, pkg_main, pkg_demo, work):
             ):
                 if marker not in probe:
                     raise RuntimeError(f"Missing widget_walk probe marker '{marker}' in: {probe!r}")
+        if args.showcase_walk:
+            for s in range(1, 6):
+                marker = f"SHOWCASE_SUITE={s} count=5"
+                if marker not in probe:
+                    raise RuntimeError(f"Missing showcase_walk probe marker '{marker}' in: {probe!r}")
         if "slot0=" not in record["status_final"] or "slot1=" not in record["status_final"]:
             raise RuntimeError(f"Missing active module slots in final status: {record['status_final']}")
 
@@ -717,6 +837,13 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
 
     run_ctl(miragectl, args.library, "create", device, "--firmware", firmware)
     try:
+        if args.showcase_walk:
+            for d in ("/canopus", "/canopus/m.luminkit_demo"):
+                run_ctl(miragectl, args.library, "fs", "mkdir", device, "nand_data", d, check=False)
+            sc_tmp = work / "showcase.mode"
+            sc_tmp.write_text("1", encoding="ascii")
+            run_ctl(miragectl, args.library, "fs", "put", device, "nand_data",
+                    sc_tmp, "/canopus/m.luminkit_demo/showcase.mode")
         run_ctl(miragectl, args.library, "boot", device, "--no-shell")
         time.sleep(55)
         addr, key, port = find_bt_port(miragectl, args.library, device)
@@ -978,6 +1105,59 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
             record["widget_walk"] = "passed"
             record["widget_shots_dir"] = str(wshots)
 
+        if args.showcase_walk:
+            sshots = work / "showcase-shots"
+            sshots.mkdir(parents=True, exist_ok=True)
+
+            def qstake(name):
+                p = sshots / f"{name}.png"
+                run_ctl(miragectl, args.library, "screenshot", device, p)
+                return p
+
+            def find_q66_pager_btn(path):
+                rows, bpp = decode_png_rows(path)
+                ys = [
+                    y for y in range(45, min(200, len(rows) - 10))
+                    if rows[y][148 * bpp] >= 190 and rows[y][148 * bpp + 1] >= 100 and rows[y][148 * bpp + 2] < 60
+                ]
+                return ys[len(ys) // 2] if len(ys) >= 10 else None
+
+            run_ctl(miragectl, args.library, "tap", device, 106, 20)
+            time.sleep(1.0)
+            run_ctl(miragectl, args.library, "swipe", device, 198, 260, 10, 260, 300)
+            time.sleep(1.8)
+
+            all_qframes = []
+            for suite in range(1, 6):
+                run_ctl(miragectl, args.library, "tap", device, 106, 20, check=False)
+                time.sleep(0.6)
+                all_qframes.append(qstake(f"suite{suite}-p0"))
+                run_ctl(miragectl, args.library, "swipe", device, 106, 430, 106, 150, 350)
+                time.sleep(1.0)
+                all_qframes.append(qstake(f"suite{suite}-p1"))
+                run_ctl(miragectl, args.library, "swipe", device, 106, 430, 106, 150, 350)
+                time.sleep(1.0)
+                all_qframes.append(qstake(f"suite{suite}-p2"))
+                if suite < 5:
+                    btn_y = None
+                    for u in range(4):
+                        run_ctl(miragectl, args.library, "swipe", device, 106, 150, 106, 440, 350)
+                        time.sleep(1.0)
+                        s_chk = qstake(f"suite{suite}-top-{u}")
+                        btn_y = find_q66_pager_btn(s_chk)
+                        if btn_y is not None:
+                            break
+                    if btn_y is None:
+                        raise RuntimeError(f"q66 showcase pager disappeared after suite {suite}")
+                    run_ctl(miragectl, args.library, "tap", device, 148, btn_y)
+                    time.sleep(2.0)
+
+            qcollage = sshots / "q66-all-23-widgets.png"
+            stitch_collage_png(all_qframes, qcollage, cols=3, pad=10)
+            record["showcase_walk"] = "passed"
+            record["showcase_collage"] = str(qcollage)
+            record["showcase_shots_dir"] = str(sshots)
+
         run_ctl(miragectl, args.library, "shutdown", device)
         time.sleep(2)
 
@@ -1020,6 +1200,12 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
             ):
                 if marker not in probe:
                     raise RuntimeError(f"Missing widget_walk probe marker '{marker}' in: {probe!r}")
+        if args.showcase_walk:
+            for s in range(1, 6):
+                exp_c = 3 if s == 5 else 5
+                marker = f"SHOWCASE_SUITE={s} count={exp_c}"
+                if marker not in probe:
+                    raise RuntimeError(f"Missing showcase_walk probe marker '{marker}' in: {probe!r}")
 
         record["status"] = "passed"
         print(f"PASS q66 {args.target} ({expected_mode}): {probe.strip()}")
@@ -1060,6 +1246,8 @@ def main():
                         help="Open Control Center and verify Quick Tile toggle, long-press page entry, and action-click page entry")
     parser.add_argument("--widget-walk", action="store_true",
                         help="Open Widget surface/page and verify native Widget rendering, click refresh, and page entry")
+    parser.add_argument("--showcase-walk", action="store_true",
+                        help="Mount all 25/23 parameterized built-in widget presets across 5 suites and capture collages")
     parser.add_argument("--keep-device", action="store_true")
     args = parser.parse_args()
 
