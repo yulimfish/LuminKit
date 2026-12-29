@@ -408,7 +408,7 @@ void luminkit_widget_layout_solve(const struct luminkit_widget_canvas_v1 *canvas
         : luminkit_widget_resolve_coord(canvas->height, default_height, default_height);
 
     cw = clamp_i32(cw, 40, deck_width);
-    ch = clamp_i32(ch, 40, 420);
+    ch = clamp_i32(ch, 40, 640);
     out->card_w = cw;
     out->card_h = ch;
 

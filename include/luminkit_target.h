@@ -31,7 +31,8 @@ struct luminkit_target_info {
     uint8_t island_backend;        /* enum luminkit_backend_state */
     uint8_t tile_backend;          /* enum luminkit_backend_state */
     uint8_t quickapp_backend;      /* enum luminkit_backend_state */
-    uint8_t reserved[3];
+    uint8_t widget_metric_flags;   /* LUMINKIT_WMETRIC_FLAG_* */
+    uint8_t reserved[2];
     uint16_t screen_width;         /* display width in px */
     uint16_t screen_height;        /* display height in px */
     uint16_t widget_deck_width;    /* usable card width inside widget deck */

@@ -1741,7 +1741,8 @@ static const struct luminkit_target_adapter s_p67_043_adapter = {
         LUMINKIT_BACKEND_STUB,     /* super_island: API ready, firmware hook pending */
         LUMINKIT_BACKEND_NATIVE,   /* quick_tile: native p67 Control Center backend */
         LUMINKIT_BACKEND_STUB,     /* quickapp: ADR-CAN-014 svc available on .043 */
-        {0u, 0u, 0u},
+        0u,
+        {0u, 0u},
         336u,
         480u,
         326u,

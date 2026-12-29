@@ -51,10 +51,11 @@ static const struct luminkit_target_adapter s_q66_230_adapter = {
         LUMINKIT_BACKEND_STUB,        /* super_island: API ready, firmware hook pending */
         LUMINKIT_BACKEND_NATIVE,      /* quick_tile: native q66 Control Center backend */
         LUMINKIT_BACKEND_UNSUPPORTED, /* quickapp: pending Canopus ADR-CAN-014 q66 */
-        {0u, 0u, 0u},
+        LUMINKIT_WMETRIC_FLAG_PAGE_PER_WIDGET,
+        {0u, 0u},
         212u,
         520u,
-        196u,
+        212u,
         28u,
     },
     {

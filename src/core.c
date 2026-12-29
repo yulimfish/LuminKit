@@ -743,7 +743,7 @@ static int32_t svc_widget_query_metrics(uint32_t expected_gen,
     out_metrics->node_pool_free =
         (uint16_t)(LUMINKIT_WIDGET_NODE_POOL_MAX - s_core.node_pool_used);
     out_metrics->node_pool_capacity = (uint16_t)LUMINKIT_WIDGET_NODE_POOL_MAX;
-    out_metrics->reserved = 0u;
+    out_metrics->flags = (uint16_t)s_core.adapter->info.widget_metric_flags;
     return LUMINKIT_OK;
 }
 

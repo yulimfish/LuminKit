@@ -427,17 +427,38 @@ static void register_showcase_widgets(const struct canopus_context_v1 *ctx,
     append_str(lbl, &pos, sizeof(lbl), "/5");
 
     luminkit_canvas_init(&pager, s_sc_nodes, LUMINKIT_WCOORD_AUTO, 54);
-    luminkit_canvas_set_style(&pager, UINT32_C(0x00111827), 255u, 18u);
-    luminkit_canvas_set_border(&pager, UINT32_C(0x00374151), 1u, 200u);
-    luminkit_canvas_set_padding(&pager, 8u, 10u, 8u, 10u);
-    luminkit_canvas_set_layout(&pager, LUMINKIT_WLAYOUT_ROW, LUMINKIT_WCROSS_CENTER, 6u, 0u, 0u);
-    idx = luminkit_canvas_add_label(&pager, -1, 1u, lbl,
-                                    UINT32_C(0x00FFFFFF), LUMINKIT_WFONT_SMALL, LUMINKIT_WTALIGN_LEFT);
-    luminkit_node_set_size(&pager, idx, LUMINKIT_WCOORD_PCT(46), 30);
-    (void)luminkit_canvas_add_button(&pager, -1, 2u, "Next >",
-                                     LUMINKIT_WCOORD_AUTO, 36,
-                                     UINT32_C(0x00E68A00), UINT32_C(0x00FFFFFF),
-                                     LUMINKIT_WFONT_SMALL, 18u, 200u);
+    if ((m.flags & LUMINKIT_WMETRIC_FLAG_PAGE_PER_WIDGET) != 0u ||
+        luminkit_preset_is_compact(s_sc_deck_w)) {
+        pager.width = 212;
+        pager.height = 520;
+        pager.flags |= LUMINKIT_WCANVAS_FLAG_FULL_PAGE;
+        luminkit_canvas_set_style(&pager, UINT32_C(0x00111827), 255u, 0u);
+        luminkit_canvas_set_gradient(&pager, UINT32_C(0x00070B12), LUMINKIT_WGRAD_VER, 0u, 255u);
+        luminkit_canvas_set_padding(&pager, 118u, 14u, 48u, 14u);
+        luminkit_canvas_set_layout(&pager, LUMINKIT_WLAYOUT_COLUMN, LUMINKIT_WCROSS_CENTER, 20u, 0u, 0u);
+        idx = luminkit_canvas_add_label(&pager, -1, 3u, "LuminKit Showcase",
+                                        UINT32_C(0x008FA3BF), LUMINKIT_WFONT_SMALL, LUMINKIT_WTALIGN_CENTER);
+        luminkit_node_set_size(&pager, idx, LUMINKIT_WCOORD_AUTO, 30);
+        idx = luminkit_canvas_add_label(&pager, -1, 1u, lbl,
+                                        UINT32_C(0x00FFFFFF), LUMINKIT_WFONT_MEDIUM, LUMINKIT_WTALIGN_CENTER);
+        luminkit_node_set_size(&pager, idx, LUMINKIT_WCOORD_AUTO, 38);
+        (void)luminkit_canvas_add_button(&pager, -1, 2u, "Next >",
+                                         168, 52,
+                                         UINT32_C(0x00E68A00), UINT32_C(0x00FFFFFF),
+                                         LUMINKIT_WFONT_MEDIUM, 26u, 200u);
+    } else {
+        luminkit_canvas_set_style(&pager, UINT32_C(0x00111827), 255u, 18u);
+        luminkit_canvas_set_border(&pager, UINT32_C(0x00374151), 1u, 200u);
+        luminkit_canvas_set_padding(&pager, 8u, 10u, 8u, 10u);
+        luminkit_canvas_set_layout(&pager, LUMINKIT_WLAYOUT_ROW, LUMINKIT_WCROSS_CENTER, 6u, 0u, 0u);
+        idx = luminkit_canvas_add_label(&pager, -1, 1u, lbl,
+                                        UINT32_C(0x00FFFFFF), LUMINKIT_WFONT_SMALL, LUMINKIT_WTALIGN_LEFT);
+        luminkit_node_set_size(&pager, idx, LUMINKIT_WCOORD_PCT(46), 30);
+        (void)luminkit_canvas_add_button(&pager, -1, 2u, "Next >",
+                                         LUMINKIT_WCOORD_AUTO, 36,
+                                         UINT32_C(0x00E68A00), UINT32_C(0x00FFFFFF),
+                                         LUMINKIT_WFONT_SMALL, 18u, 200u);
+    }
 
     canopus_memset(&wdesc, 0, sizeof(wdesc));
     wdesc.struct_size = sizeof(wdesc);

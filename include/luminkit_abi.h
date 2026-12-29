@@ -284,8 +284,9 @@ enum luminkit_widget_text_align {
     LUMINKIT_WTALIGN_RIGHT   = 3u,
 };
 
-#define LUMINKIT_WCANVAS_FLAG_INLINE  (1u << 0)
-#define LUMINKIT_WCANVAS_FLAG_NO_CLIP (1u << 1)
+#define LUMINKIT_WCANVAS_FLAG_INLINE    (1u << 0)
+#define LUMINKIT_WCANVAS_FLAG_NO_CLIP   (1u << 1)
+#define LUMINKIT_WCANVAS_FLAG_FULL_PAGE (1u << 2)
 
 #define LUMINKIT_WNODE_FLAG_HIDDEN      (1u << 0)
 #define LUMINKIT_WNODE_FLAG_CLICKABLE   (1u << 1)
@@ -417,6 +418,8 @@ struct luminkit_widget_patch_v1 {
     const struct luminkit_widget_node_patch_v1 *patches;
 };
 
+#define LUMINKIT_WMETRIC_FLAG_PAGE_PER_WIDGET (1u << 0)
+
 struct luminkit_widget_metrics_v1 {
     uint32_t struct_size;
     uint16_t screen_width;
@@ -426,7 +429,7 @@ struct luminkit_widget_metrics_v1 {
     uint16_t max_nodes_per_widget;
     uint16_t node_pool_free;
     uint16_t node_pool_capacity;
-    uint16_t reserved;
+    uint16_t flags;
 };
 
 /* -------------------------------------------------------------------------- */

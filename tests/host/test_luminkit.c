@@ -1402,8 +1402,9 @@ static void test_widget_canvas_api_and_patch(void)
     native_adapter.info.widget_backend = LUMINKIT_BACKEND_NATIVE;
     native_adapter.info.screen_width = 212u;
     native_adapter.info.screen_height = 520u;
-    native_adapter.info.widget_deck_width = 196u;
+    native_adapter.info.widget_deck_width = 212u;
     native_adapter.info.widget_default_radius = 28u;
+    native_adapter.info.widget_metric_flags = LUMINKIT_WMETRIC_FLAG_PAGE_PER_WIDGET;
     native_adapter.ops.widget_attach = mock_widget_attach;
     native_adapter.ops.widget_refresh = mock_widget_refresh;
     native_adapter.ops.widget_detach = mock_widget_detach;
@@ -1418,7 +1419,8 @@ static void test_widget_canvas_api_and_patch(void)
     memset(&metrics, 0, sizeof(metrics));
     metrics.struct_size = sizeof(metrics);
     assert(luminkit_widget_query_metrics(&client, &metrics) == LUMINKIT_OK);
-    assert(metrics.screen_width == 212u && metrics.deck_width == 196u &&
+    assert(metrics.screen_width == 212u && metrics.deck_width == 212u &&
+           metrics.flags == LUMINKIT_WMETRIC_FLAG_PAGE_PER_WIDGET &&
            metrics.max_nodes_per_widget == LUMINKIT_WIDGET_MAX_NODES &&
            metrics.node_pool_free == LUMINKIT_WIDGET_NODE_POOL_MAX);
 
@@ -1571,7 +1573,7 @@ static void test_widget_draw_rasterizer_and_presets(void)
     /* Circle center at (95, 65) should be opaque white */
     assert(px[65 * 120 + 95] == 0xFFFFFFFFu);
 
-    /* 2. Validate & register all 25 presets at both p67 (326px) and q66 (196px) */
+    /* 2. Validate & register all 25 presets at both p67 (326px deck) and q66 (212x520 full page) */
     fake_reset();
     memset(&W, 0, sizeof(W));
     luminkit_core_reset_for_test();
@@ -1594,7 +1596,7 @@ static void test_widget_draw_rasterizer_and_presets(void)
     assert(luminkit_client_discover(&ctx, &client) == LUMINKIT_OK);
 
     {
-        static const uint16_t k_widths[2] = { 326u, 196u };
+        static const uint16_t k_widths[2] = { 326u, 212u };
         uint32_t wi;
         for (wi = 0u; wi < 2u; wi++) {
             uint16_t dw = k_widths[wi];
@@ -1632,8 +1634,10 @@ static void test_widget_draw_rasterizer_and_presets(void)
                 default: luminkit_preset_mijia(&cv, nodes, draws, dw, 0); break;
                 }
                 assert(luminkit_widget_canvas_validate(&cv) == LUMINKIT_OK);
-                luminkit_widget_layout_solve(&cv, nodes, cv.node_count, dw, 130, &res);
+                luminkit_widget_layout_solve(&cv, nodes, cv.node_count, dw,
+                                             dw == 212u ? 520 : 130, &res);
                 assert(res.card_w == (int32_t)dw);
+                if (dw == 212u) assert(res.card_h == 520);
 
                 memset(&desc, 0, sizeof(desc));
                 desc.struct_size = sizeof(desc);

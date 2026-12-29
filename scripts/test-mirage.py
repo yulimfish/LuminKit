@@ -1009,26 +1009,24 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
                 rows, bpp = png_rows(path)
                 return list(rows[y][x * bpp:x * bpp + 3])
 
-            # Wake Watchface -> swipe LEFT once (pages[1] = LuminKit Widgets)
+            # Wake Watchface -> swipe LEFT once (pages[1] = demo_metric full-screen page)
             run_ctl(miragectl, args.library, "tap", device, 106, 20)
             time.sleep(1.0)
             run_ctl(miragectl, args.library, "swipe", device, 198, 260, 10, 260, 300)
             time.sleep(1.8)
             s_winit = wtake("widget-01-initial")
-            m_accent = wrgb(s_winit, 20, 128)
-            c_accent = wrgb(s_winit, 20, 264)
+            m_accent = wrgb(s_winit, 106, 52)
             record["widget_metric_accent_rgb"] = m_accent
-            record["widget_card_accent_rgb"] = c_accent
-            if m_accent[1] < 140 or c_accent[2] < 180:
-                raise RuntimeError(f"q66 LuminKit Widget page accents missing (metric={m_accent}, card={c_accent}, {s_winit})")
+            if m_accent[1] < 140:
+                raise RuntimeError(f"q66 LuminKit Metric page green accent missing (metric={m_accent}, {s_winit})")
 
-            # 1. Single tap LK Metric (106, 128) -> updates counter 42 -> 43
-            run_ctl(miragectl, args.library, "tap", device, 106, 128)
+            # 1. Single tap LK Metric -> updates counter 42 -> 43
+            run_ctl(miragectl, args.library, "tap", device, 106, 260)
             time.sleep(1.2)
             wtake("widget-02-metric-clicked")
 
-            # 2. Long press LK Metric (106, 128) for 1200ms -> opens Flashlight page
-            run_ctl(miragectl, args.library, "swipe", device, 106, 128, 106, 128, 1200)
+            # 2. Long press LK Metric -> opens Flashlight page
+            run_ctl(miragectl, args.library, "swipe", device, 106, 260, 106, 260, 1200)
             time.sleep(1.8)
             s_wlp = wtake("widget-03-long-press-page")
             wlp_rgb = wrgb(s_wlp, 106, 260)
@@ -1036,10 +1034,18 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
             if min(wlp_rgb) < 200:
                 raise RuntimeError(f"q66 widget long press did not open Flashlight page (rgb={wlp_rgb}, {s_wlp})")
 
-            # 3. Swipe right back to LuminKit Widgets, tap LK Card (106, 264) -> opens Flashlight page
+            # 3. Swipe right back to pages[1], then swipe LEFT to pages[2] (demo_card full-screen page)
             run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
+            time.sleep(1.5)
+            run_ctl(miragectl, args.library, "swipe", device, 198, 260, 10, 260, 300)
             time.sleep(1.8)
-            run_ctl(miragectl, args.library, "tap", device, 106, 264)
+            s_w2 = wtake("widget-03b-card-page")
+            c_accent = wrgb(s_w2, 106, 52)
+            record["widget_card_accent_rgb"] = c_accent
+            if c_accent[2] < 180:
+                raise RuntimeError(f"q66 LuminKit Card page blue accent missing (card={c_accent}, {s_w2})")
+
+            run_ctl(miragectl, args.library, "tap", device, 106, 260)
             time.sleep(1.8)
             s_wcard = wtake("widget-04-card-click-page")
             wcard_rgb = wrgb(s_wcard, 106, 260)
@@ -1047,20 +1053,22 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
             if min(wcard_rgb) < 200:
                 raise RuntimeError(f"q66 widget card click did not open Flashlight page (rgb={wcard_rgb}, {s_wcard})")
 
-            # 4. Swipe right back to LuminKit Widgets (demo_custom is visible below demo_card)
+            # 4. Swipe right back to pages[2], then swipe LEFT to pages[3] (demo_custom centered card)
             run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
+            time.sleep(1.5)
+            run_ctl(miragectl, args.library, "swipe", device, 198, 260, 10, 260, 300)
             time.sleep(1.8)
             btn_y = None
             s_cinit = None
-            for _ in range(4):
+            for _ in range(3):
                 s_cinit = wtake("widget-05-custom-initial")
                 rows, bpp = png_rows(s_cinit)
                 c_ys = [
-                    y for y in range(80, min(480, len(rows) - 10))
+                    y for y in range(180, min(420, len(rows) - 10))
                     if rows[y][28 * bpp + 2] >= 190 and rows[y][28 * bpp + 1] >= 80 and rows[y][28 * bpp] < 80
-                    and rows[y][120 * bpp] >= 190 and rows[y][120 * bpp + 1] >= 100 and rows[y][120 * bpp + 2] < 60
+                    and rows[y][140 * bpp] >= 190 and rows[y][140 * bpp + 1] >= 100 and rows[y][140 * bpp + 2] < 60
                 ]
-                if len(c_ys) >= 16:
+                if len(c_ys) >= 14:
                     btn_y = c_ys[len(c_ys) // 2]
                     break
                 mid_rgb = wrgb(s_cinit, 106, 260)
@@ -1069,12 +1077,11 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
                     time.sleep(0.8)
                 elif min(mid_rgb) >= 200:
                     run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
-                    time.sleep(1.8)
+                    time.sleep(1.5)
                 else:
-                    run_ctl(miragectl, args.library, "swipe", device, 106, 390, 106, 220, 250)
                     time.sleep(1.0)
             if btn_y is None:
-                raise RuntimeError(f"q66 demo_custom button row not found after scrolling ({s_cinit})")
+                raise RuntimeError(f"q66 demo_custom button row not found ({s_cinit})")
             record["q66_custom_btn_y"] = btn_y
 
             # Tap "+20%" button -> live patches label "60%" -> "80%" and bar 60 -> 80
@@ -1091,13 +1098,12 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
             if min(cop_rgb) < 200 or min(wrgb(s_cop, 60, 160)) < 200:
                 raise RuntimeError(f"q66 custom widget Open click did not open Flashlight page (rgb={cop_rgb}, {s_cop})")
 
-            # 5. Return to Watchface (2 right swipes), then swipe RIGHT once -> verify Control Center intact
+            # 5. Return from Flashlight -> pages[3], then 3 right swipes to Watchface + 1 to Control Center
             run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
-            time.sleep(1.5)
-            run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
-            time.sleep(1.5)
-            run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
-            time.sleep(1.5)
+            time.sleep(1.2)
+            for _ in range(4):
+                run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
+                time.sleep(1.2)
             s_cc = wtake("widget-08-cc-intact")
             if s_cc.stat().st_size < 4000:
                 raise RuntimeError(f"q66 Control Center looks blank after widget injection ({s_cc})")
@@ -1117,10 +1123,10 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
             def find_q66_pager_btn(path):
                 rows, bpp = decode_png_rows(path)
                 ys = [
-                    y for y in range(45, min(200, len(rows) - 10))
-                    if rows[y][148 * bpp] >= 190 and rows[y][148 * bpp + 1] >= 100 and rows[y][148 * bpp + 2] < 60
+                    y for y in range(180, min(420, len(rows) - 10))
+                    if rows[y][106 * bpp] >= 190 and rows[y][106 * bpp + 1] >= 100 and rows[y][106 * bpp + 2] < 60
                 ]
-                return ys[len(ys) // 2] if len(ys) >= 10 else None
+                return ys[len(ys) // 2] if len(ys) >= 16 else None
 
             run_ctl(miragectl, args.library, "tap", device, 106, 20)
             time.sleep(1.0)
@@ -1129,31 +1135,30 @@ def test_q66(args, miragectl, bridge_bin, packager, canopus_root, pkg_main, pkg_
 
             all_qframes = []
             for suite in range(1, 6):
-                run_ctl(miragectl, args.library, "tap", device, 106, 20, check=False)
-                time.sleep(0.6)
-                all_qframes.append(qstake(f"suite{suite}-p0"))
-                run_ctl(miragectl, args.library, "swipe", device, 106, 430, 106, 150, 350)
-                time.sleep(1.0)
-                all_qframes.append(qstake(f"suite{suite}-p1"))
-                run_ctl(miragectl, args.library, "swipe", device, 106, 430, 106, 150, 350)
-                time.sleep(1.0)
-                all_qframes.append(qstake(f"suite{suite}-p2"))
+                n_widgets = 3 if suite == 5 else 5
+                s_pg = qstake(f"suite{suite}-pager")
+                for wi in range(1, n_widgets + 1):
+                    run_ctl(miragectl, args.library, "swipe", device, 198, 260, 10, 260, 300)
+                    time.sleep(1.2)
+                    all_qframes.append(qstake(f"suite{suite}-w{wi}"))
                 if suite < 5:
-                    btn_y = None
-                    for u in range(4):
-                        run_ctl(miragectl, args.library, "swipe", device, 106, 150, 106, 440, 350)
+                    for _ in range(n_widgets):
+                        run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
                         time.sleep(1.0)
-                        s_chk = qstake(f"suite{suite}-top-{u}")
-                        btn_y = find_q66_pager_btn(s_chk)
-                        if btn_y is not None:
-                            break
+                    s_chk = qstake(f"suite{suite}-back-pager")
+                    btn_y = find_q66_pager_btn(s_chk)
                     if btn_y is None:
-                        raise RuntimeError(f"q66 showcase pager disappeared after suite {suite}")
-                    run_ctl(miragectl, args.library, "tap", device, 148, btn_y)
+                        run_ctl(miragectl, args.library, "swipe", device, 10, 260, 198, 260, 300)
+                        time.sleep(1.2)
+                        s_chk = qstake(f"suite{suite}-back-pager-retry")
+                        btn_y = find_q66_pager_btn(s_chk)
+                    if btn_y is None:
+                        raise RuntimeError(f"q66 full-page showcase pager disappeared after suite {suite} ({s_chk})")
+                    run_ctl(miragectl, args.library, "tap", device, 106, btn_y)
                     time.sleep(2.0)
 
             qcollage = sshots / "q66-all-23-widgets.png"
-            stitch_collage_png(all_qframes, qcollage, cols=3, pad=10)
+            stitch_collage_png(all_qframes, qcollage, cols=6, pad=10)
             record["showcase_walk"] = "passed"
             record["showcase_collage"] = str(qcollage)
             record["showcase_shots_dir"] = str(sshots)

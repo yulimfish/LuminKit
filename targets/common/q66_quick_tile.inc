@@ -79,6 +79,7 @@ static struct {
     uint8_t last_hidden;
     int32_t timer_id;
     void *mounted_cont;
+    void *dead_cont;
     void *lk_group;
     struct q66_tile_entry tiles[LUMINKIT_MAX_TILES];
 } s_q66_cc;
@@ -125,13 +126,37 @@ static void q66_add_event(void *obj, void (*cb)(void *), uint32_t code, void *us
 
 static void *q66_find_tiles_cont(void)
 {
-    void *ctrl_ctx = *(void *volatile *)(uintptr_t)Q66_CTRL_CTX_ADDR;
+    void *ctrl_ctx;
     void *btn0;
+    void *cont;
+
+#if defined(Q66_HOME_TV_ADDR)
+    {
+        void *tv = *(void *volatile *)(uintptr_t)Q66_HOME_TV_ADDR;
+        if (tv != 0) {
+            void **pages = *(void **volatile *)((uintptr_t)tv + 0x68u);
+            int32_t pcnt = *(volatile int32_t *)((uintptr_t)tv + 0x70u);
+            if (pages != 0 && pcnt >= 2) {
+                void *cc_desc = pages[pcnt - 1];
+                if (cc_desc == 0 ||
+                    *(void *volatile *)((uintptr_t)cc_desc + 0x18u) == 0) {
+                    s_q66_cc.dead_cont = 0;
+                    return 0;
+                }
+            }
+        }
+    }
+#endif
+
+    ctrl_ctx = *(void *volatile *)(uintptr_t)Q66_CTRL_CTX_ADDR;
     if (ctrl_ctx == 0) return 0;
     btn0 = *(void *volatile *)((uintptr_t)ctrl_ctx + 0x54u);
     if (btn0 == 0) return 0;
     /* lv_obj_t->parent sits at +0x04 (verified in lv_obj_delete on 211 & 230). */
-    return *(void *volatile *)((uintptr_t)btn0 + 0x04u);
+    cont = *(void *volatile *)((uintptr_t)btn0 + 0x04u);
+    if (cont == 0 || cont == s_q66_cc.dead_cont) return 0;
+    s_q66_cc.dead_cont = 0;
+    return cont;
 }
 
 static uint32_t q66_state_bg_color(uint32_t state)
@@ -230,7 +255,11 @@ static void q66_sync_visuals_now(void)
 
 static void q66_on_group_delete(void *event)
 {
+    void *old_cont = s_q66_cc.mounted_cont;
     (void)event;
+    if (old_cont != 0) {
+        s_q66_cc.dead_cont = old_cont;
+    }
     q66_clear_widget_refs();
     s_q66_cc.struct_dirty = 1u;
 }

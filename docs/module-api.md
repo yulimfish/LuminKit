@@ -119,14 +119,14 @@ Key rules:
 
 Creators can query display geometry and construct fully custom multi-node widgets using [`include/luminkit_widget_dsl.h`](../include/luminkit_widget_dsl.h) (plus ready-made parameterized system replicators in [`include/luminkit_widget_presets.h`](../include/luminkit_widget_presets.h)):
 
-- `luminkit_widget_query_metrics(&s_lk, &metrics)` -> inspect active target `screen_width`, `screen_height`, `deck_width` (`326` on `p67`, `196` on `q66`), `default_card_radius`, `max_nodes_per_widget` (`16`), and shared `node_pool_free` / `node_pool_capacity` (`96`).
+- `luminkit_widget_query_metrics(&s_lk, &metrics)` -> inspect active target `screen_width`, `screen_height`, `deck_width` (`326` on `p67`, `212` on `q66`), `default_card_radius`, `flags` (`LUMINKIT_WMETRIC_FLAG_PAGE_PER_WIDGET` on `q66` where each widget owns an independent `212x520` page; `0` on `p67` scrollable deck), `max_nodes_per_widget` (`16`), and shared `node_pool_free` / `node_pool_capacity` (`96`).
 - **Attaching a canvas** (either method works):
   - **Inline during registration/update**: pass `wdesc.layout_kind = LUMINKIT_WIDGET_LAYOUT_CUSTOM`, `wdesc.payload = &canvas`, `wdesc.payload_len = sizeof(canvas)` (with `canvas.magic == LUMINKIT_MAGIC_WIDGET_CANVAS`).
   - **Separate call**: `luminkit_widget_set_canvas(&s_lk, widget_id, &canvas)`.
 - **Card container, native gradients & deck packing** (`struct luminkit_widget_canvas_v1`):
   - `width` / `height` accept pixels, `LUMINKIT_WCOORD_PCT(1..100)`, or `LUMINKIT_WCOORD_AUTO` (full `deck_width` / `size_class` default height).
   - Style & linear gradients: `bg_color`, `bg_opa`, `radius`, `luminkit_canvas_set_gradient(&canvas, grad_color, LUMINKIT_WGRAD_VER | LUMINKIT_WGRAD_HOR, main_stop, grad_stop)`, `border_color`, `border_width`, `border_opa`, `pad_*`, `margin_bottom`.
-  - Flags: `LUMINKIT_WCANVAS_FLAG_INLINE` allows narrow cards (e.g. `LUMINKIT_WCOORD_PCT(48)`) to pack side-by-side on one row when they fit within `deck_width`; `LUMINKIT_WCANVAS_FLAG_NO_CLIP` disables corner clipping.
+  - Flags: `LUMINKIT_WCANVAS_FLAG_INLINE` allows narrow cards (e.g. `LUMINKIT_WCOORD_PCT(48)`) to pack side-by-side on one row when they fit within `deck_width`; `LUMINKIT_WCANVAS_FLAG_NO_CLIP` disables corner clipping; `LUMINKIT_WCANVAS_FLAG_FULL_PAGE` requests full-screen `212x520` page presentation on `PAGE_PER_WIDGET` targets such as `q66`.
 - **Hierarchical layout & positioning**:
   - `nodes[]` holds up to `LUMINKIT_WIDGET_MAX_NODES` (`16`) nodes, sharing `LUMINKIT_WIDGET_NODE_POOL_MAX` (`96`) slots across active custom widgets. Every `parent_index` must satisfy `-1 <= parent_index < current_index` and reference a `LUMINKIT_WNODE_BOX`.
   - Container `layout_mode` (on canvas root or any `BOX`): `LUMINKIT_WLAYOUT_ABSOLUTE` (9-point anchors `LUMINKIT_WALIGN_*` + signed `x`/`y`), `COLUMN`, `ROW`, or `GRID` (`grid_cols` 1..6, `gap`, `row_gap`, `cross_align` `START`/`CENTER`/`END`).
