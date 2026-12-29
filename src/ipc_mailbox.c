@@ -791,6 +791,17 @@ static void write_ack_file(const struct canopus_context_v1 *ctx,
     (void)ctx->fs->close(ctx, fd);
 }
 
+static uint32_t ipc_fnv1a32(const char *buf, uint32_t len)
+{
+    uint32_t h = UINT32_C(2166136261);
+    uint32_t i;
+    for (i = 0u; i < len; i++) {
+        h ^= (uint8_t)buf[i];
+        h *= UINT32_C(16777619);
+    }
+    return h;
+}
+
 static void poll_one_mailbox(const struct canopus_context_v1 *ctx,
                              struct ipc_mailbox_slot *box)
 {
@@ -798,23 +809,39 @@ static void poll_one_mailbox(const struct canopus_context_v1 *ctx,
     int32_t fd;
     int32_t n;
     int32_t ack_len;
+    uint32_t read_cap;
+    uint32_t digest;
     struct ipc_request peek;
 
-    if (ctx->fs->stat == 0 || ctx->fs->stat(ctx, box->req_path, &st) != 0) {
-        return;
+    canopus_memset(&st, 0, sizeof(st));
+    if (ctx->fs->stat != 0) {
+        if (ctx->fs->stat(ctx, box->req_path, &st) != 0) {
+            return;
+        }
+        if (st.size > LUMINKIT_IPC_MAX_BYTES) return;
+        if (st.size > 0u && st.size == box->last_size && st.mtime == box->last_mtime) {
+            return;
+        }
     }
-    if (st.size == 0u || st.size > LUMINKIT_IPC_MAX_BYTES) return;
-    if (st.size == box->last_size && st.mtime == box->last_mtime) return;
 
-    box->last_size = st.size;
-    box->last_mtime = st.mtime;
-
+    read_cap = (st.size > 0u) ? st.size : LUMINKIT_IPC_MAX_BYTES;
     fd = ctx->fs->open(ctx, box->req_path, CANOPUS_FS_READ);
     if (fd < 0) return;
-    n = ctx->fs->read(ctx, fd, s_ipc.rx_buf, st.size);
+    n = ctx->fs->read(ctx, fd, s_ipc.rx_buf, read_cap);
     (void)ctx->fs->close(ctx, fd);
     if (n <= 0) return;
     s_ipc.rx_buf[n] = '\0';
+
+    digest = ipc_fnv1a32(s_ipc.rx_buf, (uint32_t)n);
+    if (st.size == 0u && (uint32_t)n == box->last_size && digest == box->last_seq) {
+        return;
+    }
+
+    box->last_size = (st.size > 0u) ? st.size : (uint32_t)n;
+    box->last_mtime = st.mtime;
+    if (st.size == 0u) {
+        box->last_seq = digest;
+    }
 
     /* Check (appId, seq) deduplication before dispatching. */
     if (parse_request_json(s_ipc.rx_buf, (uint32_t)n, &peek) == 0) {
@@ -896,6 +923,9 @@ int32_t luminkit_ipc_mailbox_start(const struct canopus_context_v1 *ctx)
             }
         }
     }
+
+    /* Service any pre-existing mailbox request or due job immediately. */
+    luminkit_ipc_mailbox_poll(ctx, luminkit_core_read_wall_sec(), 0);
     return LUMINKIT_OK;
 }
 

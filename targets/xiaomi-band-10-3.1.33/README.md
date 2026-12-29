@@ -3,7 +3,8 @@
 - **Device**: Xiaomi Band 10 (`212x520`)
 - **Canopus Target ID**: `xiaomi-band-10-3.1.33`
 - **Pinned AP SHA-256**: `f8d5e314c6297e43d24078c5dc1f3b7205612d9a49f8d29d2ec45a2f959b9df7`
-- **Mirage / Hardware Status**: `NOT_PROBED` (host unit tested + target ELF built/verified only)
+- **Mirage Status**: Verified on real Mirage emulator (`miwear.watch.o66cn_v3.1.33_full_1426746f`: `PASS 8/8`, `LIVE_ISLAND id=1 sched=ok`, `LIVE_NOTIFY`, `LIVE_FOCUS_STAY` with live normal notification + Focus V2 3-zone card coexistence)
+- **Physical Hardware Status**: `NOT_PROBED`
 
 ## Capability Readiness
 

@@ -221,6 +221,108 @@ static int read_showcase_mode(const struct canopus_context_v1 *ctx, uint32_t *ou
     return 1;
 }
 
+static char read_notify_focus_mode(const struct canopus_context_v1 *ctx)
+{
+    int32_t fd;
+    char ch = '\0';
+    int32_t n;
+    if (ctx == 0 || !canopus_services_has(ctx, CANOPUS_SVC_FS, 1) ||
+        ctx->fs == 0 || ctx->fs->open == 0 ||
+        ctx->fs->read == 0 || ctx->fs->close == 0) {
+        return '\0';
+    }
+    fd = ctx->fs->open(ctx, "notify_focus.mode", CANOPUS_FS_READ);
+    if (fd < 0) return '\0';
+    n = ctx->fs->read(ctx, fd, &ch, 1u);
+    (void)ctx->fs->close(ctx, fd);
+    if (n >= 1 && (ch == 'N' || ch == 'F' || ch == 'B')) return ch;
+    return '\0';
+}
+
+static const char *probe_existing_file(const struct canopus_context_v1 *ctx, const char *path)
+{
+    int32_t fd;
+    if (ctx == 0 || !canopus_services_has(ctx, CANOPUS_SVC_FS, 1) ||
+        ctx->fs == 0 || ctx->fs->open == 0 || ctx->fs->close == 0) {
+        return 0;
+    }
+    fd = ctx->fs->open(ctx, path, CANOPUS_FS_READ);
+    if (fd < 0) return 0;
+    (void)ctx->fs->close(ctx, fd);
+    return path;
+}
+
+static void register_live_notify_focus(const struct canopus_context_v1 *ctx,
+                                       const struct luminkit_capabilities_v1 *caps,
+                                       char mode)
+{
+    const char *big_icon = probe_existing_file(ctx, "/data/files/lk_demo_icon.bin");
+    const char *small_icon = probe_existing_file(ctx, "/data/files/lk_demo_icon_small.bin");
+    char line[128];
+    uint32_t pos = 0u;
+
+    if (mode == 'N' || mode == 'B') {
+        struct luminkit_notification_req_v1 nreq;
+        int32_t nid;
+        canopus_memset(&nreq, 0, sizeof(nreq));
+        nreq.struct_size = sizeof(nreq);
+        nreq.owner_id = DEMO_MODULE_ID;
+        nreq.tag = "demo_live_notify";
+        nreq.title = "LuminKit Notify";
+        nreq.body = "Live Notification OK";
+        nreq.icon_path = big_icon;
+        nreq.priority = LUMINKIT_NOTIFY_PRIORITY_HIGH;
+        nreq.flags = LUMINKIT_NOTIFY_FLAG_VIBRATE | LUMINKIT_NOTIFY_FLAG_REPLACE_TAG;
+        nid = luminkit_notify_post(&s_client, &nreq);
+        pos = 0u;
+        line[0] = '\0';
+        append_str(line, &pos, sizeof(line), "LIVE_NOTIFY id=");
+        append_u32(line, &pos, sizeof(line), nid > 0 ? (uint32_t)nid : 0u);
+        append_str(line, &pos, sizeof(line), " rc=");
+        append_u32(line, &pos, sizeof(line), nid > 0 ? 0u : 1u);
+        append_str(line, &pos, sizeof(line), "\n");
+        write_probe(ctx, line);
+    }
+
+    if ((mode == 'F' || mode == 'B') && caps != 0 &&
+        caps->island_backend == LUMINKIT_BACKEND_NATIVE) {
+        struct luminkit_island_desc_v1 idesc;
+        struct luminkit_island_ext_v1 iext;
+        int32_t iid;
+        canopus_memset(&idesc, 0, sizeof(idesc));
+        idesc.struct_size = sizeof(idesc);
+        idesc.owner_id = DEMO_MODULE_ID;
+        idesc.island_key = "demo_focus_stay";
+        idesc.title = "LuminKit Focus";
+        idesc.subtitle = "ABI 1.5 Super Island";
+        idesc.short_text = "LIVE 75%";
+        idesc.icon_path = big_icon;
+        idesc.template_kind = LUMINKIT_ISLAND_TPL_PROGRESS;
+        idesc.accent_rgb = 0x2A5BD7u;
+        idesc.progress_permille = 750u;
+        idesc.flags = LUMINKIT_ISLAND_FLAG_EXPANDABLE |
+                      LUMINKIT_ISLAND_FLAG_PINNED |
+                      LUMINKIT_ISLAND_FLAG_VIBRATE;
+
+        canopus_memset(&iext, 0, sizeof(iext));
+        iext.struct_size = sizeof(iext);
+        iext.app_name = "LuminKit";
+        iext.hint_label = "STATUS";
+        iext.hint_value = "ACTIVE";
+        iext.small_icon_path = small_icon;
+
+        iid = luminkit_island_publish_ext(&s_client, &idesc, &iext);
+        pos = 0u;
+        line[0] = '\0';
+        append_str(line, &pos, sizeof(line), "LIVE_FOCUS_STAY id=");
+        append_u32(line, &pos, sizeof(line), iid > 0 ? (uint32_t)iid : 0u);
+        append_str(line, &pos, sizeof(line), " rc=");
+        append_u32(line, &pos, sizeof(line), iid > 0 ? 0u : 1u);
+        append_str(line, &pos, sizeof(line), "\n");
+        write_probe(ctx, line);
+    }
+}
+
 static void on_showcase_action(int32_t widget_id, uint32_t action_code, void *user_data);
 
 static void showcase_reg_preset(uint32_t slot,
@@ -963,6 +1065,12 @@ static void run_smoke_suite(const struct canopus_context_v1 *ctx, int allow_bus_
             register_showcase_widgets(ctx, &caps, sc_suite);
         } else {
             register_live_widgets(ctx, &caps);
+        }
+    }
+    {
+        char nf_mode = read_notify_focus_mode(ctx);
+        if (nf_mode != '\0') {
+            register_live_notify_focus(ctx, &caps, nf_mode);
         }
     }
 }

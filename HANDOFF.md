@@ -4,7 +4,26 @@
 
 ---
 
-## Latest Handoff Entry
+## Latest Handoff Entry (All 6 Targets Mirage Visual Verification Audit)
+
+- **Date**: 2026-12-30 (All 6 Targets Real Mirage Full-Feature Audit + Visual Report)
+- **Milestone**:
+  1. Provisioned all remaining official firmwares onto external Mirage library (`/Volumes/Yulimfish/tmp/luminkit-mirage-library`: `p67tc 3.101.043`, `q66nfc 4.100.211`, `q66ys 4.100.230`, `o66cn 3.1.33`, `o66tc 3.1.28`, `n67cn 3.1.190` — unpacked `ZZ~`, SHA-256 matched 100%) and ran full production installer + `luminkit_demo` end-to-end visual verification (`full-verify-{043,211,230,133,128,190}`):
+     - **`p67 3.101.043`**: Launcher zero-standalone-app, Canopus Manager `LuminKit` settings (`1.5`), live non-dry-run normal notification + 3-zone Focus V2 card & top pill coexistence (`PASS 8/8`, `LIVE_ISLAND`, `LIVE_TILES`, `LIVE_WIDGETS`, `LIVE_NOTIFY`, `LIVE_FOCUS_STAY`).
+     - **`q66nfc 4.100.211`**: Manager `LuminKit` settings (`1.5`), live Focus V2 full-screen modal + top watchface pill (`PASS 8/8`, `LIVE_ISLAND`, `LIVE_TILES`, `LIVE_WIDGETS`, `LIVE_NOTIFY`, `LIVE_FOCUS_STAY`).
+     - **`q66ys 4.100.230`**: Live normal notification (`LIVE_NOTIFY id=14 rc=0`) + real device nand QuickApp mailbox ACK (`{"v":1,"appId":"com.verify.quickapp","seq":1,"ok":false,"code":-39,"id":0}` fail-closed `UNSUPPORTED` on `island.publish`).
+     - **`o66cn 3.1.33` (Band 10)**: First Mirage run (`PASS 8/8`, `LIVE_ISLAND id=1 sched=ok`, `LIVE_NOTIFY`, `LIVE_FOCUS_STAY`), visually confirming live normal notification + Mode B `scene=2` 3-zone Focus V2 card coexistence.
+     - **`o66tc 3.1.28` (Band 10)**: First Mirage run (`PASS 8/8`, `LIVE_NOTIFY id=9 rc=0`), visually confirming live normal notification and fail-closed `UNSUPPORTED` on Focus/Widget/QuickTile.
+     - **`n67cn 3.1.190` (Band 9 Pro, LVGL v8)**: First Mirage run using `--protocol 0x0800` for installer/e2e watchface packaging (`PASS 8/8`, `LIVE_ISLAND id=1 sched=ok`, `LIVE_NOTIFY`, `LIVE_FOCUS_STAY`), visually confirming Mode C (`scene=0`) Focus V2 + normal notification coexistence, launcher zero-app-icon, and automatic LVGL v9 `36876 B` -> v8 `36868 B` icon conversion (`0580010c` at `/app/notifications/icon/luminkit_demo.bin`).
+  2. Added test/runtime improvements:
+     - `demo/luminkit_demo/src/luminkit_demo.c`: gated `/data/canopus/m.luminkit_demo/notify_focus.mode` (`'N'`/`'F'`/`'B'`) + `/data/files/lk_demo_icon.bin` for automated live Notify/Focus verification (no-op when absent).
+     - `src/ipc_mailbox.c`: added immediate initial poll in `luminkit_ipc_mailbox_start` and zero-size-stat `ipc_fnv1a32` read fallback for targets lacking `CANOPUS_SUP_NUTTX_STAT`/`LSEEK`.
+- **Open Audit Gaps & Investigation Items**:
+  - `notify_cancel` remains `STUB` (`LUMINKIT_ERR_NOT_IMPLEMENTED`); `p67` native `ADR-CAN-014` `FeatureDescription` binary table binding remains `STUB`; JSON Mailbox IPC exposes 9 ops (`caps`/`notify.*`/`island.*`/`sched.*`) and does not yet expose `widget.*`/`quickTile.*`; investigate why `op="caps"` did not emit `luminkit_ipc_ack.json` within the 10s snapshot window on `043`/`211`/`133`/`128`/`190` while `op="island.publish"` succeeded on `230`; Band 10/9 Pro `widget` & `quick_tile` remain `UNSUPPORTED`; physical hardware remains `NOT_PROBED` across all 6 targets.
+
+---
+
+## Previous Entry (ABI 1.5 Integration — Merged `origin/feat/notification-focus-sdk` into `master`)
 
 - **Date**: 2026-12-30 (ABI 1.5 Integration — Merged `origin/feat/notification-focus-sdk` into `master`)
 - **Milestone**:

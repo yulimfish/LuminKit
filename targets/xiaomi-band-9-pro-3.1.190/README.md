@@ -3,7 +3,8 @@
 - **Device**: Xiaomi Band 9 Pro (`336x480`)
 - **Canopus Target ID**: `xiaomi-band-9-pro-3.1.190`
 - **Pinned AP SHA-256**: `3e264bc267431ec71843cc7c2e4acd928b9280ea39ee1cd888636adcebabf82f`
-- **Mirage / Hardware Status**: `NOT_PROBED` (host unit tested + target ELF built/verified only)
+- **Mirage Status**: Verified on real Mirage emulator (`miwear.watch.n67cn_v3.1.190_full_77174e6a`, `--protocol 0x0800`: `PASS 8/8`, `LIVE_ISLAND id=1 sched=ok`, `LIVE_NOTIFY`, `LIVE_FOCUS_STAY`, zero standalone launcher icon, and automatic LVGL v9 `36876 B` -> LVGL v8 `36868 B` header `0580010c` conversion)
+- **Physical Hardware Status**: `NOT_PROBED`
 
 ## Capability Readiness
 
