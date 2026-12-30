@@ -16,6 +16,8 @@ extern "C" {
 
 int32_t luminkit_manager_ui_register(const struct canopus_context_v1 *ctx);
 void luminkit_manager_ui_unregister(const struct canopus_context_v1 *ctx);
+uint8_t luminkit_manager_ui_is_open(void);
+uint32_t luminkit_manager_ui_render_gen(void);
 
 #ifdef __cplusplus
 }

@@ -4,7 +4,26 @@
 
 ---
 
-## Latest Handoff Entry (Focus V2 Full-Screen Centering + p67 Edit Mode + Localized Docs & README Showcase)
+## Latest Handoff Entry (o66 Focus V2 Overflow Fix + q66 211 Manager UI Centering + Refreshed Docs Screenshots)
+
+- **Date**: 2026-12-30 (Visual Polish Verified on Real Mirage Emulators `o66 133` & `q66 211`)
+- **Changes**:
+  1. **Band 10 (`o66` / `xiaomi-band-10-3.1.33`) Focus V2 Left-Edge Clipping Fix**:
+     - `targets/xiaomi-band-10-3.1.33/adapter.c`: switched `s_b10_33_focus_cfg.scene` from `2u` to `0u` (single-column template) because `draw_focus_v2_item` (`scene == 2`) lays out `hint_content`/`hint_title` at `x_ofs = -92` with `width = 184`, clipping `STATUS` / `ACTIVE` off the left edge of the `212×520` card.
+     - Verified on real Mirage `133` (`verify_all_features.py 133`, `PASS 8/8`, `LIVE_NOTIFY id=9 rc=0`, `LIVE_FOCUS_STAY id=10 rc=0`); high-res inspection of `03-notif-center-top.png` confirms zero clipping (`[icon] LuminKit / LuminKit Focus / ACTIVE`).
+  2. **Band 11 (`q66` / `xiaomi-band-11-4.100.211`) Manager Configuration Page Centering**:
+     - `include/luminkit_manager_ui.h` & `src/manager_ui.c`: added `luminkit_manager_ui_is_open()` and `luminkit_manager_ui_render_gen()` state/generation accessors (also cleared in `luminkit_manager_ui_unregister()`).
+     - `targets/xiaomi-band-11-4.100.211/adapter.c`: added `q66_211_module_ui_root()` (`FW_APP_LOOKUP(0x00CA)` -> `page_registry` -> `CANOPUS_TARGET_PAGE_MODULE_UI` -> `root_object`) and `q66_211_center_manager_ui_tick()` inside `q66_211_focus_center_tick()`. Walks the Manager UI subtree when open to center leaf section headings (`运行状态`) and `status_row` `lvx_list_item` children (`trailing @ +0x54 == NULL`, setting `FW_LV_OBJECT_WIDTH(secondary, w)` + `Q66_TEXT_ALIGN_CENTER` on `primary`/`secondary`), leaving `switch_row`/`action_row` untouched.
+     - Verified on real Mirage `211` (`verify_all_features.py 211`, `PASS 8/8`, `LIVE_FOCUS_STAY id=15 rc=0`); high-res inspection and pixel center check of `10-manager-settings.png` and `01-e2e-done.png` confirm `运行状态`, `当前目标/q66`, `接口版本/1.5`, `模块总线/就绪`, `快应用桥接/当前固件不支持`, and Focus V2 full-screen text are all horizontally centered.
+  3. **Refreshed README / Report Screenshots**:
+     - Updated `docs/images/o66-n67-features.png`, `docs/images/q66-211-features.png`, and `docs/images/p67-features.png` (showing `09-manager-detail.png` on `p67` panel 2 instead of the Disable prompt).
+  4. **Verification**:
+     - `CANOPUS_ROOT=/Volumes/Yulimfish/Projects/Canopus sh scripts/test-host.sh` PASS (`ASan/UBSan`).
+     - `CANOPUS_ROOT=/Volumes/Yulimfish/Projects/Canopus sh scripts/package.sh --with-demo` PASS (all 12 ELFs link cleanly with 0 undefined symbols; `dist/luminkit-0.1.0.canopus` `461312 B`, `demo/luminkit_demo/dist/luminkit_demo-0.1.0.canopus` `457216 B`).
+
+---
+
+## Previous Handoff Entry (Focus V2 Full-Screen Centering + p67 Edit Mode + Localized Docs & README Showcase)
 
 - **Date**: 2026-12-30 (UX Polish Verified on Real Mirage Emulators `p67 043` & `q66 211`)
 - **Changes**:

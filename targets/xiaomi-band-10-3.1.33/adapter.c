@@ -14,7 +14,7 @@
 
 static const struct luminkit_focus_hw_cfg s_b10_33_focus_cfg = {
     LUMINKIT_FOCUS_MODE_ANALYZE_INSERT_V9,
-    2u, /* scene=2: 3-zone ticket template + Super Island */
+    0u, /* scene=0: single-column Focus V2 card (scene=2 shifts hints by -92px off 212px screen) */
     0u, /* LVGL v9 icons */
     1u, /* lvx_notification_remove_message returns void */
     0,

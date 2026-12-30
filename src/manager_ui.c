@@ -48,6 +48,8 @@ enum {
 };
 
 static uint32_t s_route = ROUTE_MAIN;
+static uint8_t s_ui_open;
+static uint32_t s_ui_render_gen;
 
 static uint32_t str_len_ui(const char *s)
 {
@@ -340,7 +342,11 @@ static int32_t render_page(const struct canopus_context_v1 *ctx,
                                      : render_details(ctx, tree);
     }
     if (rc == CANOPUS_UI_OK) rc = ctx->ui->end(tree);
-    if (rc == CANOPUS_UI_OK) return ctx->ui->tree_commit(tree);
+    if (rc == CANOPUS_UI_OK) {
+        rc = ctx->ui->tree_commit(tree);
+        if (rc == CANOPUS_UI_OK) s_ui_render_gen++;
+        return rc;
+    }
     ctx->ui->tree_abort(tree);
     return rc;
 }
@@ -351,6 +357,7 @@ static int32_t ui_on_open(const struct canopus_context_v1 *ctx,
 {
     (void)user_data;
     s_route = ROUTE_MAIN;
+    s_ui_open = 1u;
     luminkit_probe_log(ctx, "ui_open");
     return render_page(ctx, ui);
 }
@@ -424,7 +431,18 @@ static int32_t ui_on_back(const struct canopus_context_v1 *ctx,
 static void ui_on_close(const struct canopus_context_v1 *ctx, void *user_data)
 {
     (void)user_data;
+    s_ui_open = 0u;
     luminkit_probe_log(ctx, "ui_close");
+}
+
+uint8_t luminkit_manager_ui_is_open(void)
+{
+    return s_ui_open;
+}
+
+uint32_t luminkit_manager_ui_render_gen(void)
+{
+    return s_ui_render_gen;
 }
 
 int32_t luminkit_manager_ui_register(const struct canopus_context_v1 *ctx)
@@ -442,6 +460,9 @@ int32_t luminkit_manager_ui_register(const struct canopus_context_v1 *ctx)
         0,
     };
 
+    s_ui_open = 0u;
+    s_ui_render_gen = 0u;
+
     if (ctx == 0 || ctx->ui == 0 || ctx->ui->set_entry == 0) {
         /* Headless Supervisor builds (e.g. automated NSH smoke) omit ctx->ui. */
         return LUMINKIT_OK;
@@ -455,6 +476,8 @@ int32_t luminkit_manager_ui_register(const struct canopus_context_v1 *ctx)
 
 void luminkit_manager_ui_unregister(const struct canopus_context_v1 *ctx)
 {
+    s_ui_open = 0u;
+    s_ui_render_gen = 0u;
     if (ctx != 0 && ctx->ui != 0 && ctx->ui->set_entry != 0) {
         (void)ctx->ui->set_entry(ctx, 0);
     }

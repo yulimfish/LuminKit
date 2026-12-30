@@ -10,6 +10,7 @@
  */
 #include "canopus_band11_addresses.h"
 #include "luminkit_focus_backend.h"
+#include "luminkit_manager_ui.h"
 #include "luminkit_target.h"
 
 #define Q66_CTRL_CTX_ADDR UINT32_C(0x200C5C2C)
@@ -21,9 +22,11 @@
 #define Q66_211_FOCUS_UID_ADDR   UINT32_C(0x200C6560)
 #define Q66_211_TOAST_MSG_ADDR   UINT32_C(0x200C6568)
 #define Q66_211_FOCUS_ROOT_ADDR  UINT32_C(0x200C6570)
-#define Q66_211_ACT_LL_MAIN_ADDR UINT32_C(0x2009616C)
-#define Q66_211_ACT_LL_OVR_ADDR  UINT32_C(0x2008833C)
-#define Q66_211_PAGE_TOAST_DTL   UINT32_C(0x00140004)
+#define Q66_211_ACT_LL_MAIN_ADDR     UINT32_C(0x2009616C)
+#define Q66_211_ACT_LL_OVR_ADDR      UINT32_C(0x2008833C)
+#define Q66_211_PAGE_TOAST_DTL       UINT32_C(0x00140004)
+#define Q66_211_CANOPUS_MGR_APP_ID   UINT16_C(0x00CA)
+#define Q66_211_CANOPUS_MGR_MOD_PAGE 3u /* CANOPUS_TARGET_PAGE_MODULE_UI */
 #define Q66_EXTRA_UI_TICK() q66_211_focus_center_tick()
 static void q66_211_focus_center_tick(void);
 #include "../common/q66_quick_tile.inc"
@@ -37,6 +40,9 @@ struct q66_211_focus_slot {
 };
 
 static struct q66_211_focus_slot s_q66_211_focus_ui[4];
+static void *s_q66_211_mgr_root;
+static uint32_t s_q66_211_mgr_gen;
+static uint32_t s_q66_211_mgr_sig;
 
 static void *q66_211_ll_page_root(uint32_t ll_addr, uint32_t page_id)
 {
@@ -151,6 +157,133 @@ static void q66_211_center_focus_slot(struct q66_211_focus_slot *slot,
     slot->last_tree_sig = sig;
 }
 
+static uint16_t q66_211_obj_children(void *obj, void ***out_children)
+{
+    void *spec;
+    uint16_t cnt;
+    void **children;
+
+    if (out_children != 0) *out_children = 0;
+    if (obj == 0) return 0u;
+    spec = *(void *volatile *)((uintptr_t)obj + 0x08u);
+    if (spec == 0) return 0u;
+    cnt = *(volatile uint16_t *)((uintptr_t)spec + 0x30u);
+    children = *(void **volatile *)spec;
+    if (children == 0 || cnt == 0u) return 0u;
+    if (cnt > 32u) cnt = 32u;
+    if (out_children != 0) *out_children = children;
+    return cnt;
+}
+
+static int q66_211_ptr_in(void *needle, void **arr, uint16_t cnt)
+{
+    uint16_t i;
+    if (needle == 0 || arr == 0) return 0;
+    for (i = 0u; i < cnt; i++) {
+        if (arr[i] == needle) return 1;
+    }
+    return 0;
+}
+
+static void *q66_211_module_ui_root(void)
+{
+    void *app = ((void *(*)(uint16_t))(uintptr_t)FW_APP_LOOKUP)(Q66_211_CANOPUS_MGR_APP_ID);
+    void *reg;
+    uint16_t count;
+    void *page;
+
+    if (app == 0) return 0;
+    reg = *(void *volatile *)((uintptr_t)app + 0x38u);
+    if (reg == 0) return 0;
+    count = *(volatile uint16_t *)(uintptr_t)reg;
+    if (count <= Q66_211_CANOPUS_MGR_MOD_PAGE) return 0;
+    page = *(void *volatile *)((uintptr_t)reg + (2u + Q66_211_CANOPUS_MGR_MOD_PAGE) * 4u);
+    if (page == 0) return 0;
+    return *(void *volatile *)((uintptr_t)page + 0x30u);
+}
+
+static void q66_211_center_manager_tree(void *obj, uint32_t depth, uint32_t *budget)
+{
+    void **children = 0;
+    uint16_t cnt;
+    uint32_t i;
+
+    if (obj == 0 || depth > 8u || budget == 0 || *budget == 0u) return;
+    (*budget)--;
+
+    cnt = q66_211_obj_children(obj, &children);
+    if (cnt == 0u) {
+        q66_style_set(obj, Q66_STYLE_TEXT_ALIGN, Q66_TEXT_ALIGN_CENTER);
+        return;
+    }
+
+    if (cnt <= 4u) {
+        void *tb = *(void *volatile *)((uintptr_t)obj + 0x38u);
+        if (q66_211_ptr_in(tb, children, cnt)) {
+            void **tb_ch = 0;
+            uint16_t tb_cnt = q66_211_obj_children(tb, &tb_ch);
+            void *pri = *(void *volatile *)((uintptr_t)obj + 0x3Cu);
+            void *sec = *(void *volatile *)((uintptr_t)obj + 0x40u);
+            if (q66_211_ptr_in(pri, tb_ch, tb_cnt) &&
+                q66_211_ptr_in(sec, tb_ch, tb_cnt)) {
+                void *trailing = *(void *volatile *)((uintptr_t)obj + 0x54u);
+                if (trailing == 0) {
+                    int32_t w = *(volatile int32_t *)((uintptr_t)obj + 0x48u);
+                    if (w < 64 || w > 212) w = 204;
+                    q66_style_set(pri, Q66_STYLE_TEXT_ALIGN, Q66_TEXT_ALIGN_CENTER);
+                    ((void (*)(void *, int32_t))(uintptr_t)FW_LV_OBJECT_WIDTH)(sec, w);
+                    q66_style_set(sec, Q66_STYLE_TEXT_ALIGN, Q66_TEXT_ALIGN_CENTER);
+                    ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(tb);
+                    ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(obj);
+                }
+                return;
+            }
+        }
+    }
+
+    for (i = 0u; i < (uint32_t)cnt; i++) {
+        if (children[i] != 0) {
+            q66_211_center_manager_tree(children[i], depth + 1u, budget);
+        }
+    }
+}
+
+static void q66_211_center_manager_ui_tick(void)
+{
+    void *page_root;
+    uint32_t sig_budget = 256u;
+    uint32_t walk_budget = 256u;
+    uint32_t node_cnt = 0u;
+    uint32_t sig;
+    uint32_t gen;
+
+    if (!luminkit_manager_ui_is_open()) {
+        s_q66_211_mgr_root = 0;
+        s_q66_211_mgr_gen = 0u;
+        s_q66_211_mgr_sig = 0u;
+        return;
+    }
+
+    page_root = q66_211_module_ui_root();
+    if (page_root == 0) return;
+
+    sig = q66_211_tree_sig(page_root, 0u, &sig_budget, &node_cnt);
+    if (node_cnt <= 2u) return;
+
+    gen = luminkit_manager_ui_render_gen();
+    if (page_root == s_q66_211_mgr_root &&
+        gen == s_q66_211_mgr_gen &&
+        sig == s_q66_211_mgr_sig) {
+        return;
+    }
+
+    q66_211_center_manager_tree(page_root, 0u, &walk_budget);
+    ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(page_root);
+    s_q66_211_mgr_root = page_root;
+    s_q66_211_mgr_gen = gen;
+    s_q66_211_mgr_sig = sig;
+}
+
 static void q66_211_focus_center_tick(void)
 {
     uint64_t remind_uid = 0u;
@@ -200,6 +333,8 @@ static void q66_211_focus_center_tick(void)
     } else {
         q66_211_center_focus_slot(&s_q66_211_focus_ui[3], 0u, 0);
     }
+
+    q66_211_center_manager_ui_tick();
 }
 
 static const struct luminkit_focus_hw_cfg s_q66_211_focus_cfg = {
@@ -218,6 +353,9 @@ static const struct luminkit_focus_hw_cfg s_q66_211_focus_cfg = {
 static int32_t q66_211_on_activate(const struct canopus_context_v1 *ctx)
 {
     canopus_memset(&s_q66_211_focus_ui, 0, sizeof(s_q66_211_focus_ui));
+    s_q66_211_mgr_root = 0;
+    s_q66_211_mgr_gen = 0u;
+    s_q66_211_mgr_sig = 0u;
     luminkit_focus_backend_reset();
     return q66_tile_on_activate(ctx);
 }
@@ -226,6 +364,9 @@ static int32_t q66_211_on_deactivate(const struct canopus_context_v1 *ctx)
 {
     int32_t rc = q66_tile_on_deactivate(ctx);
     canopus_memset(&s_q66_211_focus_ui, 0, sizeof(s_q66_211_focus_ui));
+    s_q66_211_mgr_root = 0;
+    s_q66_211_mgr_gen = 0u;
+    s_q66_211_mgr_sig = 0u;
     luminkit_focus_backend_reset();
     return rc;
 }
