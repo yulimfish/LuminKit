@@ -73,6 +73,50 @@
 
 ---
 
+## 实机模拟器效果展示
+
+> **证据边界说明**：以下截图均采集自 **真实 Mirage 模拟器 + 经 SHA-256 校验的官方固件** 上的端到端运行结果；全部 6 个目标的实体真机硬件目前均处于 `NOT_PROBED` 状态。
+
+### Xiaomi Band 10 Pro (`p67` / `3.101.043`, `336×480`)
+
+无独立应用图标、Canopus Manager 专属设置、快捷按钮直接位于「编辑」上方并接入原生编辑模式（红色 `-` / 绿色 `+` 角标）、自由画布小组件与全屏居中 Focus V2 焦点通知：
+
+![Xiaomi Band 10 Pro 全能力 Mirage 实机模拟器验证](docs/images/p67-features.png)
+
+`p67` 全部 25 款系统内置小组件参数化复刻（`326px` 卡片池）：
+
+![Xiaomi Band 10 Pro 25 款系统小组件全集](docs/images/p67-all-25-widgets.png)
+
+### Xiaomi Band 11 NFC (`q66` / `4.100.211`, `212×520`)
+
+Manager 配置页、控制中心快捷按钮、「一页一个小组件」全屏页与多行全屏居中 Focus V2（表盘胶囊 + 全屏展开卡）：
+
+![Xiaomi Band 11 NFC 全能力 Mirage 实机模拟器验证](docs/images/q66-211-features.png)
+
+`q66` 全部 23 款系统内置小组件参数化复刻（`212×520` 一页一个小组件）：
+
+![Xiaomi Band 11 23 款全屏系统小组件全集](docs/images/q66-all-23-widgets.png)
+
+### Xiaomi Band 10 (`o66` / `3.1.33`, `3.1.28`) 与 Xiaomi Band 9 Pro (`n67` / `3.1.190`)
+
+实时普通通知、`analyze->insert` Focus V2 三区卡片及 Band 9 Pro LVGL v9→v8 图标自动转码：
+
+![Xiaomi Band 10 与 Band 9 Pro Mirage 实机模拟器验证](docs/images/o66-n67-features.png)
+
+---
+
+## 使用指南（开发者接入导航）
+
+LuminKit 本身不提供直接面向终端用户的独立 UI；第三方模块或快应用可按所属开发栈查阅以下**全中文接入与适配指南**：
+
+| 接入方向 | 目标读者 | 核心文档与源码入口 | 涵盖内容 |
+|---|---|---|---|
+| **Canopus 模块接入（C / Rust）** | 其他 Canopus ABI 2 模块开发者 | **[Canopus 模块接入指南 (`docs/module-api.md`)](docs/module-api.md)**<br>头文件：[`include/luminkit_abi.h`](include/luminkit_abi.h) · [`luminkit_client.h`](include/luminkit_client.h) · [`luminkit_widget_dsl.h`](include/luminkit_widget_dsl.h) · [`luminkit_widget_presets.h`](include/luminkit_widget_presets.h)<br>参考示例：[`demo/luminkit_demo/`](demo/luminkit_demo/) | 总线发现（`ctx->bus` 同步/异步就绪绑定）、快捷按钮与页面跳转（`luminkit_open_page`）、自由画布小组件 + 2D 矢量绘图与 25/23 款系统预设、普通通知、超级岛 Focus V2 与 `sched_*` 精确时间戳调度、代次守卫与重入规则 |
+| **Vela 快应用接入（JS / UX）** | Xiaomi Vela 快应用开发者 | **[Vela 快应用接入与适配指南 (`docs/quickapp-api.md`)](docs/quickapp-api.md)**<br>双通道 SDK：[`sdk/quickapp/luminkit-sdk.js`](sdk/quickapp/luminkit-sdk.js)<br>图标转码：[`scripts/make_notify_icon.py`](scripts/make_notify_icon.py)<br>示例项目：[`demo/quickapp-demo/`](demo/quickapp-demo/) | 原生 `@app-module/luminkit` 与 JSON 信箱自动降级通道、能力探测 `caps`、超级岛 / 普通通知 / 精确时间戳定时调度、`.png`→LVGL `.bin` 图标转换、自由画布小组件与快捷按钮协议规范 |
+| **新固件适配与模拟器验证** | 底层适配与 QA 协作者 | **[目标固件适配指南 (`docs/target-adaptation.md`)](docs/target-adaptation.md)** · **[Mirage 模拟器测试指南 (`docs/mirage-testing.md`)](docs/mirage-testing.md)** · **[架构设计 (`docs/architecture.md`)](docs/architecture.md)** | 精确 AP SHA-256 校验、fail-closed 后端桩实现、Canopus 守护态打包与外置盘 Mirage 全链路调试 |
+
+---
+
 ## 快速构建与测试
 
 > **外置盘约定**：本项目的所有操作、固件下载、Mirage Library、构建缓存均在外置盘路径（如 `/Volumes/Yulimfish/...`）执行，详见 [`Agent.md`](Agent.md)。

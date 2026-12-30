@@ -82,6 +82,8 @@ static uint32_t p67_043_read_wall_sec(const struct canopus_context_v1 *ctx)
 #define P67_043_CC_EDIT_BTN_ADDR       UINT32_C(0x2010FE84)
 #define P67_043_CC_INACTIVE_GRID_ADDR  UINT32_C(0x2010FE88)
 #define P67_043_CC_DIVIDER_ADDR        UINT32_C(0x2010FE8C)
+#define P67_043_REMIND_UID_ADDR        UINT32_C(0x20110F38)
+#define P67_043_REMIND_CONT_ADDR       UINT32_C(0x20110F88)
 #define P67_043_FOCUS_UID_ADDR         UINT32_C(0x20110F30)
 #define P67_043_FOCUS_ROOT_ADDR        UINT32_C(0x20110F4C)
 #define P67_043_WIDGET_ROOT_ADDR       UINT32_C(0x201100E0)
@@ -182,9 +184,12 @@ static struct {
     void *mounted_inactive_grid;
     void *mounted_edit_btn;
     void *park_obj;
-    void *last_focus_root;
-    uint64_t last_focus_uid;
-    uint32_t last_focus_seq;
+    struct {
+        void *last_root;
+        uint64_t last_uid;
+        uint32_t last_seq;
+        uint32_t last_child_cnt;
+    } focus_ui[2];
     struct p67_tile_entry tiles[LUMINKIT_MAX_TILES];
 } s_p67_cc;
 
@@ -836,7 +841,7 @@ static void p67_center_focus_tree(void *obj, uint32_t depth, uint32_t *budget)
     uint32_t cnt;
     uint32_t i;
 
-    if (obj == 0 || depth > 5u || budget == 0 || *budget == 0u) return;
+    if (obj == 0 || depth > 8u || budget == 0 || *budget == 0u) return;
     (*budget)--;
 
     p67_style_set(obj, P67_STYLE_TEXT_ALIGN, P67_TEXT_ALIGN_CENTER);
@@ -851,40 +856,52 @@ static void p67_center_focus_tree(void *obj, uint32_t depth, uint32_t *budget)
     }
 }
 
-static void p67_focus_center_tick(void)
+static void p67_center_focus_slot(uint32_t idx,
+                                  uint32_t uid_addr,
+                                  uint32_t root_addr)
 {
-    void *root = *(void *volatile *)(uintptr_t)P67_043_FOCUS_ROOT_ADDR;
+    void *root = *(void *volatile *)(uintptr_t)root_addr;
+    uint32_t child_cnt;
     uint64_t uid;
     uint32_t seq;
     uint32_t budget;
 
     if (root == 0) {
-        s_p67_cc.last_focus_root = 0;
-        s_p67_cc.last_focus_uid = 0u;
-        s_p67_cc.last_focus_seq = 0u;
+        canopus_memset(&s_p67_cc.focus_ui[idx], 0, sizeof(s_p67_cc.focus_ui[idx]));
         return;
     }
 
     {
-        uint32_t uid_lo = *(volatile uint32_t *)(uintptr_t)P67_043_FOCUS_UID_ADDR;
-        uint32_t uid_hi = *(volatile uint32_t *)(uintptr_t)(P67_043_FOCUS_UID_ADDR + 4u);
+        uint32_t uid_lo = *(volatile uint32_t *)(uintptr_t)uid_addr;
+        uint32_t uid_hi = *(volatile uint32_t *)(uintptr_t)(uid_addr + 4u);
         uid = ((uint64_t)uid_hi << 32) | (uint64_t)uid_lo;
     }
     if (!luminkit_focus_owns_uid(uid)) return;
 
+    child_cnt = p67_obj_get_child_cnt(root);
+    if (child_cnt == 0u) return;
+
     seq = luminkit_focus_sequence();
-    if (root == s_p67_cc.last_focus_root &&
-        uid == s_p67_cc.last_focus_uid &&
-        seq == s_p67_cc.last_focus_seq) {
+    if (root == s_p67_cc.focus_ui[idx].last_root &&
+        uid == s_p67_cc.focus_ui[idx].last_uid &&
+        seq == s_p67_cc.focus_ui[idx].last_seq &&
+        child_cnt == s_p67_cc.focus_ui[idx].last_child_cnt) {
         return;
     }
 
-    budget = 48u;
+    budget = 96u;
     p67_center_focus_tree(root, 0u, &budget);
     ((void (*)(void *))(uintptr_t)FW_UI_UPDATE_LAYOUT)(root);
-    s_p67_cc.last_focus_root = root;
-    s_p67_cc.last_focus_uid = uid;
-    s_p67_cc.last_focus_seq = seq;
+    s_p67_cc.focus_ui[idx].last_root = root;
+    s_p67_cc.focus_ui[idx].last_uid = uid;
+    s_p67_cc.focus_ui[idx].last_seq = seq;
+    s_p67_cc.focus_ui[idx].last_child_cnt = child_cnt;
+}
+
+static void p67_focus_center_tick(void)
+{
+    p67_center_focus_slot(0u, P67_043_REMIND_UID_ADDR, P67_043_REMIND_CONT_ADDR);
+    p67_center_focus_slot(1u, P67_043_FOCUS_UID_ADDR, P67_043_FOCUS_ROOT_ADDR);
 }
 
 static void p67_widget_tick(void);
