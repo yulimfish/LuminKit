@@ -4,7 +4,32 @@
 
 ---
 
-## Latest Handoff Entry (o66 Focus V2 Overflow Fix + q66 211 Manager UI Centering + Refreshed Docs Screenshots)
+## Latest Handoff Entry (Band 9 Pro 3.1.190 Focus V2, Notify Fallback & Mailbox Fixes)
+
+- **Date**: 2026-12-30 (Author: Sha-ma / Antigravity)
+- **Changes** (ABI remains `1.5`, zero business logic / zero embedded icons):
+  1. **Focus V2 Writable Stack Buffers & `updatable=0` on Attach (`src/focus_backend.c`)**:
+     - Copied `app_name`, `title`, `subtitle`, `ticker`, `hint_label`, `hint_value`, and all `" "` placeholder slots into writable stack buffers before calling firmware Focus V2 entry points, preventing `.rodata` write faults from Band 9 Pro `3.1.190` `title_string_deal` (`0x0C2AA6F4`, unconditional in-place `'\0'` write-back). Preserved `master`'s `put_opt_text_field(..., 0)` NULL optional pointers for `LUMINKIT_FOCUS_MODE_SINGLE_HANDLE` (`p67` / `q66`).
+     - On `LUMINKIT_FOCUS_MODE_ANALYZE_INSERT_V8_9P` fresh `attach` (`allow_vibrate != 0`), cleared `has_updatable=0, updatable=0` so `is_focus_message_update` (`0x0C2AF7A4`) / `run_custom_vibration` (`0x0C2AF80C`) trigger full popup, screen wake, and stock vibration; skipped duplicate `ctx->haptics->vibrate_preset` call on `V8_9P` to avoid double-vibration. `refresh` keeps `updatable=1`.
+  2. **Notification Fallback & Band 9 Pro Stock Vibrator Fallback (`src/target_adapter.c`, `targets/xiaomi-band-9-pro-3.1.190/adapter.c`)**:
+     - `luminkit_target_baseline_notify_dispatch()` now falls back from `ctx->notify->post_with_icon` to `ctx->notify->post` when `post_with_icon` returns `< 0`.
+     - Added `b9p_190_notify_dispatch()` with `post_with_icon -> post` fallback and `b9p_190_vibrate_alert()` falling back from `CANOPUS_HAPTIC_ALERT` to `miwear_vibrator_run` (`"c45dc69"` parsed via `luminkit_focus_parse_hex`, 12B `{9, 0, 0}`, `EVID-VIB-9190-001`, `STATIC_RECOVERED`) when `CANOPUS_NOTIFY_HAPTIC_SKIPPED` or falling back to `post`.
+  3. **QuickApp JSON Mailbox Direct Discovery & `mtime==0` FNV-1a (`src/ipc_mailbox.c`)**:
+     - Added `last_hash` to `struct ipc_mailbox_slot` (decoupled from `last_seq`), added `"/data/quickapp/cache"` to `k_quickapp_roots`, probed both `<root>/<pkg>/luminkit_ipc_req.json` (Band 9 Pro `0x0C3D70F0..0x0C3D71D2`) and `<root>/<pkg>/files/luminkit_ipc_req.json`, and enabled FNV-1a content-hash change detection whenever `st.size == 0 || st.mtime == 0`.
+  4. **Tests & Docs (`tests/host/test_luminkit.c`, `targets/xiaomi-band-9-pro-3.1.190/README.md`, `docs/quickapp-api.md`)**:
+     - Added `post_with_icon -> post` fallback test, `tf_analyze_write_nul` writable-buffer check on all 10 `basic_*`/`hint_*` fields, Mode A/B/C `has_updatable`/`updatable` assertions, `luminkit_focus_parse_hex("c45dc69")` assertion, and Band 9 Pro direct sandbox discovery + `mtime==0` same-length FNV-1a update test.
+- **Verification**:
+  - Host C test suite (`LLVM clang --target=x86_64-w64-windows-gnu --sysroot=..\mingw64 -fuse-ld=lld`, `-std=c11 -O1 -g -Wall -Wextra -Werror -DLUMINKIT_HOST_TEST=1`, `_canopus_upstream` headers): `PASS: all LuminKit host tests passed` (exit 0). Note: MSYS2 `mingw64\bin\as.exe` fails on this workstation with `STATUS_DLL_NOT_FOUND` (`-1073741515`), so host compilation used LLVM `clang` + `lld` against `mingw64` sysroot.
+  - ARMv8-M freestanding cross-compile (`LLVM clang`, `thumbv8m.main-none-eabi`, `-mcpu=cortex-m33 -mfpu=none -mfloat-abi=soft -ffreestanding -O2 -Wall -Wextra -Werror -fno-function-sections -fno-data-sections`) for `focus_backend.c`, `ipc_mailbox.c`, `target_adapter.c`, `core.c`, `module.c` across `xiaomi-band-9-pro-3.1.190`, `xiaomi-band-10-pro-3.101.043`, `xiaomi-band-11-4.100.211`, `xiaomi-band-10-3.1.33`: `PASS` (0 warnings, 0 errors; `llvm-nm -u` confirmed zero undefined libc / `__aeabi_*` symbols; `llvm-objdump -s` confirmed no raw `0x0C45DC69` literal pool entry in `target_adapter.o`).
+  - Mirage emulator re-run for these new changes: `PENDING` (Windows workstation without Mirage/external drive).
+  - Physical Band 9 Pro hardware: `NOT_PROBED` for LuminKit module binary (`EVID-VIB-9190-001` is `STATIC_RECOVERED`).
+- **Next Steps**:
+  1. Re-run `scripts/package.sh --with-demo` and `scripts/test-mirage.py` on macOS workstation for `xiaomi-band-9-pro-3.1.190`, `p67 043`, `q66 211`, and `o66 33`.
+  2. Probe physical Band 9 Pro `3.1.190` for Focus V2 popup/wake/vibration, normal notify fallback vibration, and direct mailbox IPC round-trip.
+
+---
+
+## Previous Handoff Entry (o66 Focus V2 Overflow Fix + q66 211 Manager UI Centering + Refreshed Docs Screenshots)
 
 - **Date**: 2026-12-30 (Visual Polish Verified on Real Mirage Emulators `o66 133` & `q66 211`)
 - **Changes**:

@@ -20,14 +20,14 @@ int32_t luminkit_target_baseline_notify_dispatch(
     vibrate = ((req->flags & LUMINKIT_NOTIFY_FLAG_VIBRATE) != 0u &&
                (req->flags & LUMINKIT_NOTIFY_FLAG_SILENT) == 0u) ? 1 : 0;
 
+    rc = LUMINKIT_ERR_UNSUPPORTED;
     if (ctx->notify->post_with_icon != 0 &&
         (req->icon_path != 0 || vibrate != 0)) {
         rc = ctx->notify->post_with_icon(ctx, req->title, req->body,
                                          req->icon_path, vibrate);
-    } else if (ctx->notify->post != 0) {
+    }
+    if (rc < 0 && ctx->notify->post != 0) {
         rc = ctx->notify->post(ctx, req->title, req->body);
-    } else {
-        return LUMINKIT_ERR_UNSUPPORTED;
     }
 
     /* CANOPUS_NOTIFY_HAPTIC_SKIPPED (1) still means the notification posted. */

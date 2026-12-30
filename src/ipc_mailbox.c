@@ -10,6 +10,7 @@ struct ipc_mailbox_slot {
     uint8_t pad[3];
     uint32_t last_size;
     uint32_t last_mtime;
+    uint32_t last_hash;
     uint32_t last_seq;
     char last_app_id[LUMINKIT_OWNER_ID_MAX];
     char req_path[LUMINKIT_PATH_MAX];
@@ -44,6 +45,7 @@ static const char *const k_shared_req_paths[] = {
 static const char *const k_quickapp_roots[] = {
     "/data/app/quickapp",
     "/data/quickapp/files",
+    "/data/quickapp/cache",
     "/data/quickapp/app",
     "/data/app",
 };
@@ -747,8 +749,15 @@ static void discover_mailboxes(const struct canopus_context_v1 *ctx)
             char cand[LUMINKIT_PATH_MAX];
             if (ent.name[0] == '.' || ent.name[0] == '\0') continue;
             if (join_path2(sub, sizeof(sub), k_quickapp_roots[i], ent.name) != 0) continue;
-            if (join_path2(cand, sizeof(cand), sub, "files/" LUMINKIT_IPC_REQ_FILENAME) != 0) continue;
-            if (ctx->fs->stat != 0 && ctx->fs->stat(ctx, cand, &st) == 0) {
+            /* Direct sandbox mapping (e.g. Band 9 Pro 3.1.190 internal://files|cache
+             * -> /data/quickapp/files|cache/<pkg>/<name>, 0x0C3D70F0..0x0C3D71D2). */
+            if (join_path2(cand, sizeof(cand), sub, LUMINKIT_IPC_REQ_FILENAME) == 0 &&
+                ctx->fs->stat != 0 && ctx->fs->stat(ctx, cand, &st) == 0) {
+                track_mailbox(cand);
+            }
+            /* Nested files/ mapping (HyperOS 3/4 / Band 11). */
+            if (join_path2(cand, sizeof(cand), sub, "files/" LUMINKIT_IPC_REQ_FILENAME) == 0 &&
+                ctx->fs->stat != 0 && ctx->fs->stat(ctx, cand, &st) == 0) {
                 track_mailbox(cand);
             }
         }
@@ -819,7 +828,8 @@ static void poll_one_mailbox(const struct canopus_context_v1 *ctx,
             return;
         }
         if (st.size > LUMINKIT_IPC_MAX_BYTES) return;
-        if (st.size > 0u && st.size == box->last_size && st.mtime == box->last_mtime) {
+        if (st.size > 0u && st.mtime != 0u &&
+            st.size == box->last_size && st.mtime == box->last_mtime) {
             return;
         }
     }
@@ -833,15 +843,14 @@ static void poll_one_mailbox(const struct canopus_context_v1 *ctx,
     s_ipc.rx_buf[n] = '\0';
 
     digest = ipc_fnv1a32(s_ipc.rx_buf, (uint32_t)n);
-    if (st.size == 0u && (uint32_t)n == box->last_size && digest == box->last_seq) {
+    if ((st.size == 0u || st.mtime == 0u) &&
+        (uint32_t)n == box->last_size && digest == box->last_hash) {
         return;
     }
 
     box->last_size = (st.size > 0u) ? st.size : (uint32_t)n;
     box->last_mtime = st.mtime;
-    if (st.size == 0u) {
-        box->last_seq = digest;
-    }
+    box->last_hash = digest;
 
     /* Check (appId, seq) deduplication before dispatching. */
     if (parse_request_json(s_ipc.rx_buf, (uint32_t)n, &peek) == 0) {

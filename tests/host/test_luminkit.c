@@ -54,6 +54,7 @@ static struct {
     int notify_posts;
     int notify_icon_posts;
     int notify_return_code;
+    int notify_icon_return_code;
     char last_notify_title[64];
     char last_notify_body[256];
     char last_notify_icon[128];
@@ -184,7 +185,7 @@ static int32_t fake_notify_post_with_icon(const struct canopus_context_v1 *ctx,
     strncpy(F.last_notify_body, body ? body : "", sizeof(F.last_notify_body) - 1);
     strncpy(F.last_notify_icon, icon_path ? icon_path : "", sizeof(F.last_notify_icon) - 1);
     F.last_notify_vibrate = vibrate;
-    return F.notify_return_code;
+    return F.notify_icon_return_code != 0 ? F.notify_icon_return_code : F.notify_return_code;
 }
 
 static int32_t fake_fs_open(const struct canopus_context_v1 *ctx, const char *path, uint32_t flags)
@@ -719,12 +720,26 @@ static void test_four_domains_and_edge_cases(void)
     assert(n2 == n1); /* Replaced same tag slot! */
     assert(F.notify_icon_posts == 1);
     assert(F.last_notify_vibrate == 1);
+
+    /* Fallback: post_with_icon error falls back gracefully to ctx->notify->post */
+    {
+        int32_t saved_posts = F.notify_posts;
+        int32_t saved_icon_posts = F.notify_icon_posts;
+        F.notify_icon_return_code = -2;
+        F.notify_return_code = 0;
+        nreq.icon_path = "/data/missing/icon.bin";
+        nreq.flags = LUMINKIT_NOTIFY_FLAG_VIBRATE | LUMINKIT_NOTIFY_FLAG_REPLACE_TAG;
+        assert(luminkit_notify_post(&client, &nreq) == n1);
+        assert(F.notify_icon_posts == saved_icon_posts + 1);
+        assert(F.notify_posts == saved_posts + 1);
+        F.notify_icon_return_code = 0;
+    }
     F.notify_return_code = 0;
 
     memset(&nquota, 0, sizeof(nquota));
     nquota.struct_size = sizeof(nquota);
     assert(luminkit_notify_query_quota(&client, &nquota) == LUMINKIT_OK);
-    assert(nquota.posted_total == 2u);
+    assert(nquota.posted_total == 3u);
     assert(nquota.active_tracked == 1u);
     /* Non-dry-run cancel hits stub */
     assert(luminkit_notify_cancel(&client, n1) == LUMINKIT_ERR_NOT_IMPLEMENTED);
@@ -739,7 +754,7 @@ static void test_four_domains_and_edge_cases(void)
     }
     assert(luminkit_notify_query_quota(&client, &nquota) == LUMINKIT_OK);
     assert(nquota.active_tracked == LUMINKIT_MAX_NOTIFS);
-    assert(nquota.posted_total == 2u + LUMINKIT_MAX_NOTIFS + 8u);
+    assert(nquota.posted_total == 3u + LUMINKIT_MAX_NOTIFS + 8u);
 
     /* Clear owner notifications and verify strictly bounded dry-run notification table */
     assert(luminkit_unregister_owner(&client, "mod_a") == (int32_t)(LUMINKIT_MAX_WIDGETS + LUMINKIT_MAX_NOTIFS));
@@ -1685,6 +1700,8 @@ static struct {
     uint32_t last_seq;
     uint8_t last_has_v3;
     uint8_t last_progress;
+    uint8_t last_has_updatable;
+    uint8_t last_updatable;
     const char *last_basic_sub_content;
     const char *last_hint_sub_content;
     char last_ticker[64];
@@ -1718,6 +1735,8 @@ static int tf_handle(const void *nd)
     TF.last_seq = d->focus_v2.sequence;
     TF.last_has_v3 = d->has_focus_v3;
     TF.last_progress = d->focus_v2.progress;
+    TF.last_has_updatable = d->focus_v2.has_updatable;
+    TF.last_updatable = d->focus_v2.updatable;
     TF.last_basic_sub_content = d->focus_v2.basic_sub_content.chars;
     TF.last_hint_sub_content = d->focus_v2.hint_sub_content.chars;
     strncpy(TF.last_ticker, d->focus_v2.ticker ? d->focus_v2.ticker : "", 63);
@@ -1728,16 +1747,40 @@ static uint32_t s_fake_icon_a = 1u;
 static uint32_t s_fake_icon_b = 2u;
 static uint32_t s_fake_user_data = 3u;
 
+static void tf_analyze_write_nul(const char *s)
+{
+    /* Mirrors Band 9 Pro 3.1.190 title_string_deal (0x0C2AA6F4), which writes
+     * back every byte including trailing '\0' in place (faults on .rodata). */
+    char *w = (char *)(uintptr_t)s;
+    size_t n;
+    if (w == NULL) return;
+    n = strlen(w);
+    w[n] = '\0';
+}
+
 static void tf_analyze(void *msg, const void *nd)
 {
     const struct luminkit_pb_notify_data *d = (const struct luminkit_pb_notify_data *)nd;
     uint32_t *m = (uint32_t *)msg;
     TF.analyze_calls++;
     TF.last_scene = d->focus_v2.scene;
+    TF.last_has_updatable = d->focus_v2.has_updatable;
+    TF.last_updatable = d->focus_v2.updatable;
     TF.last_basic_sub_content = d->focus_v2.basic_sub_content.chars;
     TF.last_hint_sub_content = d->focus_v2.hint_sub_content.chars;
     /* Verify msg was zeroed by caller before analyze */
     assert(m[0] == 0u && m[21] == 0u);
+    /* Verify all text fields point to writable memory (never .rodata literals) */
+    tf_analyze_write_nul(d->focus_v2.basic_title.chars);
+    tf_analyze_write_nul(d->focus_v2.basic_sub_title.chars);
+    tf_analyze_write_nul(d->focus_v2.basic_content.chars);
+    tf_analyze_write_nul(d->focus_v2.basic_sub_content.chars);
+    tf_analyze_write_nul(d->focus_v2.basic_special_title.chars);
+    tf_analyze_write_nul(d->focus_v2.hint_title.chars);
+    tf_analyze_write_nul(d->focus_v2.hint_content.chars);
+    tf_analyze_write_nul(d->focus_v2.hint_sub_title.chars);
+    tf_analyze_write_nul(d->focus_v2.hint_sub_content.chars);
+    tf_analyze_write_nul(d->focus_v2.hint_special_title.chars);
     m[7] = (uint32_t)(uintptr_t)&s_fake_icon_a;
     m[8] = (uint32_t)(uintptr_t)&s_fake_icon_b;
     m[21] = (uint32_t)(uintptr_t)&s_fake_user_data;
@@ -1776,6 +1819,7 @@ static void test_focus_v2_all_modes_and_helpers(void)
 
     /* Pure helpers */
     assert(luminkit_focus_parse_hex("c52436d") == (uintptr_t)0x0C52436Du);
+    assert(luminkit_focus_parse_hex("c45dc69") == (uintptr_t)0x0C45DC69u);
     assert(luminkit_focus_parse_hex("bad!") == (uintptr_t)0u);
     assert(luminkit_focus_compose_uid("com.madan.schedule", 1u) !=
            luminkit_focus_compose_uid("com.madan.schedule", 2u));
@@ -1835,6 +1879,7 @@ static void test_focus_v2_all_modes_and_helpers(void)
     assert(luminkit_focus_backend_attach(&cfg, &ctx, 10, &desc, &ext) == LUMINKIT_OK);
     assert(TF.remove_before_handle == 1);
     assert(TF.handle_calls == 1 && TF.last_scene == 2 && TF.last_has_v3 == 0u);
+    assert(TF.last_has_updatable == 1u && TF.last_updatable == 1u);
     assert(TF.last_progress == 75u && strcmp(TF.last_ticker, "2m") == 0);
     assert(TF.last_basic_sub_content == 0 && TF.last_hint_sub_content == 0);
     assert(luminkit_focus_owns_uid(luminkit_focus_compose_uid(
@@ -1869,11 +1914,13 @@ static void test_focus_v2_all_modes_and_helpers(void)
     cfg.void_remove = 1u;
     assert(luminkit_focus_backend_attach(&cfg, &ctx, 11, &desc, &ext) == LUMINKIT_OK);
     assert(TF.remove_calls == 1 && TF.analyze_calls == 1 && TF.insert_calls == 1);
+    assert(TF.last_has_updatable == 1u && TF.last_updatable == 1u);
     assert(TF.last_basic_sub_content != 0 && strcmp(TF.last_basic_sub_content, " ") == 0);
     assert(luminkit_focus_backend_detach(&cfg, &ctx, 11) == LUMINKIT_OK);
     assert(TF.remove_calls == 2);
 
-    /* Mode C: ANALYZE_INSERT_V8_9P (Band 9 Pro 3.1.190): must NOT free msg[21] */
+    /* Mode C: ANALYZE_INSERT_V8_9P (Band 9 Pro 3.1.190): must NOT free msg[21],
+     * attach clears updatable=0 (popup + stock alert), refresh sets updatable=1. */
     memset(&TF, 0, sizeof(TF));
     memset(&ops, 0, sizeof(ops));
     ops.analyze_fn = tf_analyze;
@@ -1889,9 +1936,12 @@ static void test_focus_v2_all_modes_and_helpers(void)
     assert(luminkit_focus_backend_attach(&cfg, &ctx, 12, &desc, &ext) == LUMINKIT_OK);
     assert(TF.analyze_calls == 1 && TF.insert_calls == 1 && TF.remove_list_calls == 1);
     assert(TF.last_scene == 0);
+    assert(TF.last_has_updatable == 0u && TF.last_updatable == 0u);
     assert(TF.heap_free_calls == 2 && TF.freed_user_data == 0);
+    assert(luminkit_focus_backend_refresh(&cfg, &ctx, 12, &upd) == LUMINKIT_OK);
+    assert(TF.analyze_calls == 2 && TF.last_has_updatable == 1u && TF.last_updatable == 1u);
     assert(luminkit_focus_backend_detach(&cfg, &ctx, 12) == LUMINKIT_OK);
-    assert(TF.remove_list_calls == 2);
+    assert(TF.remove_list_calls == 3);
     luminkit_focus_host_reset();
 }
 
@@ -2049,6 +2099,39 @@ static int32_t mfs_mkdir(const struct canopus_context_v1 *ctx, const char *path)
     (void)ctx; (void)path;
     return 0;
 }
+struct mfs_dir_iter {
+    char root[128];
+    int idx;
+    int emitted;
+};
+static struct mfs_dir_iter s_mfs_dir;
+static void *mfs_opendir(const struct canopus_context_v1 *ctx, const char *path)
+{
+    (void)ctx;
+    if (strcmp(path, "/data/quickapp/files") == 0) {
+        memset(&s_mfs_dir, 0, sizeof(s_mfs_dir));
+        strncpy(s_mfs_dir.root, path, 127);
+        return &s_mfs_dir;
+    }
+    return 0;
+}
+static int32_t mfs_readdir(const struct canopus_context_v1 *ctx, void *dir,
+                           struct canopus_fs_dirent *out)
+{
+    struct mfs_dir_iter *it = (struct mfs_dir_iter *)dir;
+    (void)ctx;
+    if (it == 0 || it->emitted != 0) return -1;
+    it->emitted = 1;
+    memset(out, 0, sizeof(*out));
+    strncpy(out->name, "com.b9p.app", sizeof(out->name) - 1);
+    out->is_dir = 1u;
+    return 0;
+}
+static int32_t mfs_closedir(const struct canopus_context_v1 *ctx, void *dir)
+{
+    (void)ctx; (void)dir;
+    return 0;
+}
 static struct mem_file *mfs_find(const char *path)
 {
     int i;
@@ -2068,7 +2151,13 @@ static void test_icon_staging_and_mailbox_poll_dedup(void)
     const char *req_path = "/data/files/" LUMINKIT_IPC_REQ_FILENAME;
     const char *ack_path = "/data/files/" LUMINKIT_IPC_ACK_FILENAME;
     const char *req_json = "{\"v\":1,\"appId\":\"com.dedup.app\",\"seq\":7,\"op\":\"notify.post\",\"payload\":{\"tag\":\"d1\",\"title\":\"Once\",\"body\":\"Dedup\"}}";
+    const char *b9p_req_path = "/data/quickapp/files/com.b9p.app/" LUMINKIT_IPC_REQ_FILENAME;
+    const char *b9p_ack_path = "/data/quickapp/files/com.b9p.app/" LUMINKIT_IPC_ACK_FILENAME;
+    const char *b9p_req_1 = "{\"v\":1,\"appId\":\"com.b9p.app\",\"seq\":8,\"op\":\"notify.post\",\"payload\":{\"tag\":\"b1\",\"title\":\"B9P1\",\"body\":\"Same\"}}";
+    const char *b9p_req_2 = "{\"v\":1,\"appId\":\"com.b9p.app\",\"seq\":9,\"op\":\"notify.post\",\"payload\":{\"tag\":\"b2\",\"title\":\"B9P2\",\"body\":\"Same\"}}";
     struct mem_file *src;
+    struct mem_file *b9p_src;
+    struct mem_file *b9p_ack;
 
     fake_reset();
     memset(s_mfs, 0, sizeof(s_mfs));
@@ -2079,6 +2168,9 @@ static void test_icon_staging_and_mailbox_poll_dedup(void)
     mfs_obj.close = mfs_close;
     mfs_obj.stat = mfs_stat;
     mfs_obj.mkdir = mfs_mkdir;
+    mfs_obj.opendir = mfs_opendir;
+    mfs_obj.readdir = mfs_readdir;
+    mfs_obj.closedir = mfs_closedir;
 
     luminkit_core_reset_for_test();
     luminkit_ipc_host_reset();
@@ -2124,6 +2216,35 @@ static void test_icon_staging_and_mailbox_poll_dedup(void)
     src->mtime = 21u;
     luminkit_ipc_mailbox_poll(&ctx, 1002u, 0);
     assert((F.notify_posts + F.notify_icon_posts) == 1);
+
+    /* Band 9 Pro direct sandbox discovery + mtime==0 FNV-1a same-length update */
+    assert(strlen(b9p_req_1) == strlen(b9p_req_2));
+    b9p_src = &s_mfs[7];
+    memset(b9p_src, 0, sizeof(*b9p_src));
+    b9p_src->used = 1;
+    strcpy(b9p_src->path, b9p_req_path);
+    b9p_src->len = (uint32_t)strlen(b9p_req_1);
+    memcpy(b9p_src->data, b9p_req_1, b9p_src->len);
+    b9p_src->mtime = 0u;
+
+    luminkit_ipc_mailbox_poll(&ctx, 1004u, 1);
+    assert((F.notify_posts + F.notify_icon_posts) == 2);
+    b9p_ack = mfs_find(b9p_ack_path);
+    assert(b9p_ack != 0 && strstr((const char *)b9p_ack->data, "\"seq\":8") != 0 &&
+           strstr((const char *)b9p_ack->data, "\"ok\":true") != 0);
+
+    /* Polling unchanged mtime==0 file must NOT re-dispatch */
+    luminkit_ipc_mailbox_poll(&ctx, 1006u, 0);
+    assert((F.notify_posts + F.notify_icon_posts) == 2);
+
+    /* Overwrite with same byte length and mtime==0 -> FNV-1a MUST detect change */
+    memcpy(b9p_src->data, b9p_req_2, b9p_src->len);
+    b9p_src->mtime = 0u;
+    luminkit_ipc_mailbox_poll(&ctx, 1008u, 0);
+    assert((F.notify_posts + F.notify_icon_posts) == 3);
+    b9p_ack = mfs_find(b9p_ack_path);
+    assert(b9p_ack != 0 && strstr((const char *)b9p_ack->data, "\"seq\":9") != 0 &&
+           strstr((const char *)b9p_ack->data, "\"ok\":true") != 0);
 
     luminkit_ipc_mailbox_stop(&ctx);
     assert(luminkit_core_deactivate(&ctx) == LUMINKIT_OK);

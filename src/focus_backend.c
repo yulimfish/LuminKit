@@ -489,7 +489,25 @@ static int32_t focus_dispatch_slot(const struct luminkit_focus_hw_cfg *cfg,
 {
     struct luminkit_pb_notify_data data;
     char date_buf[16];
+    /* Band 9 Pro 3.1.190 title_string_deal (0x0C2AA6F4) writes in-place (including
+     * trailing '\0' even without rich-text tags) on basic_title/basic_content/
+     * basic_sub_title/basic_sub_content/basic_special_title. Keep every text
+     * pointer in writable stack buffers so .rodata literals (e.g. " ") and
+     * stored slot strings are never written or mutated. */
+    char app_name_buf[LUMINKIT_TITLE_MAX];
+    char title_buf[LUMINKIT_TITLE_MAX];
+    char subtitle_buf[LUMINKIT_SUBTITLE_MAX];
     char ticker_buf[64];
+    char hint_label_buf[LUMINKIT_KEY_MAX];
+    char hint_value_buf[LUMINKIT_KEY_MAX];
+    char blank_sub_title[2];
+    char blank_sub_content[2];
+    char blank_special[2];
+    char blank_hint_title[2];
+    char blank_hint_content[2];
+    char blank_hint_sub_title[2];
+    char blank_hint_sub_content[2];
+    char blank_hint_special[2];
     uint32_t wall_sec;
     uint64_t uid;
     uint8_t r, g, b;
@@ -509,16 +527,48 @@ static int32_t focus_dispatch_slot(const struct luminkit_focus_hw_cfg *cfg,
     s_focus_seq++;
     if (s_focus_seq == 0u) s_focus_seq = 1u;
 
+    (void)luminkit_focus_utf8_copy(app_name_buf, sizeof(app_name_buf),
+                                   (slot->app_name[0] != '\0') ? slot->app_name : slot->owner_id);
+    (void)luminkit_focus_utf8_copy(title_buf, sizeof(title_buf),
+                                   (slot->title[0] != '\0') ? slot->title : " ");
+    if (title_buf[0] == '\0') {
+        title_buf[0] = ' ';
+        title_buf[1] = '\0';
+    }
+    (void)luminkit_focus_utf8_copy(subtitle_buf, sizeof(subtitle_buf),
+                                   (slot->subtitle[0] != '\0') ? slot->subtitle : " ");
+    if (subtitle_buf[0] == '\0') {
+        subtitle_buf[0] = ' ';
+        subtitle_buf[1] = '\0';
+    }
+
     /* ticker must never be NULL or empty (firmware reads first glyph). */
     if (slot->short_text[0] != '\0') {
         (void)luminkit_focus_utf8_copy(ticker_buf, sizeof(ticker_buf), slot->short_text);
     } else {
-        (void)luminkit_focus_utf8_copy(ticker_buf, sizeof(ticker_buf), slot->title);
+        (void)luminkit_focus_utf8_copy(ticker_buf, sizeof(ticker_buf), title_buf);
     }
     if (ticker_buf[0] == '\0') {
         ticker_buf[0] = ' ';
         ticker_buf[1] = '\0';
     }
+
+    if (slot->hint_label[0] != '\0' || slot->hint_value[0] != '\0') {
+        (void)luminkit_focus_utf8_copy(hint_label_buf, sizeof(hint_label_buf), slot->hint_label);
+        (void)luminkit_focus_utf8_copy(hint_value_buf, sizeof(hint_value_buf), slot->hint_value);
+    } else {
+        hint_label_buf[0] = '\0';
+        (void)luminkit_focus_utf8_copy(hint_value_buf, sizeof(hint_value_buf), slot->short_text);
+    }
+
+    blank_sub_title[0] = ' ';        blank_sub_title[1] = '\0';
+    blank_sub_content[0] = ' ';      blank_sub_content[1] = '\0';
+    blank_special[0] = ' ';          blank_special[1] = '\0';
+    blank_hint_title[0] = ' ';       blank_hint_title[1] = '\0';
+    blank_hint_content[0] = ' ';     blank_hint_content[1] = '\0';
+    blank_hint_sub_title[0] = ' ';   blank_hint_sub_title[1] = '\0';
+    blank_hint_sub_content[0] = ' '; blank_hint_sub_content[1] = '\0';
+    blank_hint_special[0] = ' ';     blank_hint_special[1] = '\0';
 
     has_color = (slot->accent_rgb != 0u) ? 1 : 0;
     r = (uint8_t)((slot->accent_rgb >> 16) & 0xFFu);
@@ -526,9 +576,9 @@ static int32_t focus_dispatch_slot(const struct luminkit_focus_hw_cfg *cfg,
     b = (uint8_t)(slot->accent_rgb & 0xFFu);
 
     data.app_id = slot->owner_id;
-    data.app_name = (slot->app_name[0] != '\0') ? slot->app_name : slot->owner_id;
-    data.title = slot->title;
-    data.text = (slot->subtitle[0] != '\0') ? slot->subtitle : " ";
+    data.app_name = app_name_buf;
+    data.title = title_buf;
+    data.text = subtitle_buf;
     data.date = date_buf;
     data.uid_num = slot->uid_num;
     data.extra_tag = slot->island_key;
@@ -539,10 +589,8 @@ static int32_t focus_dispatch_slot(const struct luminkit_focus_hw_cfg *cfg,
 
     data.focus_v2.scene = cfg->scene;
     data.focus_v2.ticker = ticker_buf;
-    put_text_field(&data.focus_v2.basic_title, slot->title, 0, 0u, 0u, 0u);
-    put_text_field(&data.focus_v2.basic_content,
-                   (slot->subtitle[0] != '\0') ? slot->subtitle : " ",
-                   0, 0u, 0u, 0u);
+    put_text_field(&data.focus_v2.basic_title, title_buf, 0, 0u, 0u, 0u);
+    put_text_field(&data.focus_v2.basic_content, subtitle_buf, 0, 0u, 0u, 0u);
     if (cfg->mode == LUMINKIT_FOCUS_MODE_SINGLE_HANDLE) {
         /* Mode A parsers/UI builders on p67/q66 check NULL pointers; leaving
          * unused optional slots NULL avoids stray " | " separators and blank lines. */
@@ -550,42 +598,28 @@ static int32_t focus_dispatch_slot(const struct luminkit_focus_hw_cfg *cfg,
         put_opt_text_field(&data.focus_v2.basic_sub_content, 0);
         put_opt_text_field(&data.focus_v2.basic_special_title, 0);
     } else {
-        put_text_field(&data.focus_v2.basic_sub_title, " ", 0, 0u, 0u, 0u);
-        put_text_field(&data.focus_v2.basic_sub_content, " ", 0, 0u, 0u, 0u);
-        put_text_field(&data.focus_v2.basic_special_title, " ", 0, 0u, 0u, 0u);
+        put_text_field(&data.focus_v2.basic_sub_title, blank_sub_title, 0, 0u, 0u, 0u);
+        put_text_field(&data.focus_v2.basic_sub_content, blank_sub_content, 0, 0u, 0u, 0u);
+        put_text_field(&data.focus_v2.basic_special_title, blank_special, 0, 0u, 0u, 0u);
     }
 
-    if (slot->hint_label[0] != '\0' || slot->hint_value[0] != '\0') {
-        data.focus_v2.has_hint_info = 1u;
-        put_text_field(&data.focus_v2.hint_title,
-                       (slot->hint_value[0] != '\0') ? slot->hint_value : " ",
-                       has_color, r, g, b);
-        if (cfg->mode == LUMINKIT_FOCUS_MODE_SINGLE_HANDLE) {
-            put_opt_text_field(&data.focus_v2.hint_content, slot->hint_label);
-        } else {
-            put_text_field(&data.focus_v2.hint_content,
-                           (slot->hint_label[0] != '\0') ? slot->hint_label : " ",
-                           0, 0u, 0u, 0u);
-        }
-    } else {
-        data.focus_v2.has_hint_info = 1u;
-        put_text_field(&data.focus_v2.hint_title,
-                       (slot->short_text[0] != '\0') ? slot->short_text : " ",
-                       has_color, r, g, b);
-        if (cfg->mode == LUMINKIT_FOCUS_MODE_SINGLE_HANDLE) {
-            put_opt_text_field(&data.focus_v2.hint_content, 0);
-        } else {
-            put_text_field(&data.focus_v2.hint_content, " ", 0, 0u, 0u, 0u);
-        }
-    }
+    data.focus_v2.has_hint_info = 1u;
+    put_text_field(&data.focus_v2.hint_title,
+                   (hint_value_buf[0] != '\0') ? hint_value_buf : blank_hint_title,
+                   has_color, r, g, b);
     if (cfg->mode == LUMINKIT_FOCUS_MODE_SINGLE_HANDLE) {
+        put_opt_text_field(&data.focus_v2.hint_content,
+                           (hint_label_buf[0] != '\0') ? hint_label_buf : 0);
         put_opt_text_field(&data.focus_v2.hint_sub_title, 0);
         put_opt_text_field(&data.focus_v2.hint_sub_content, 0);
         put_opt_text_field(&data.focus_v2.hint_special_title, 0);
     } else {
-        put_text_field(&data.focus_v2.hint_sub_title, " ", 0, 0u, 0u, 0u);
-        put_text_field(&data.focus_v2.hint_sub_content, " ", 0, 0u, 0u, 0u);
-        put_text_field(&data.focus_v2.hint_special_title, " ", 0, 0u, 0u, 0u);
+        put_text_field(&data.focus_v2.hint_content,
+                       (hint_label_buf[0] != '\0') ? hint_label_buf : blank_hint_content,
+                       0, 0u, 0u, 0u);
+        put_text_field(&data.focus_v2.hint_sub_title, blank_hint_sub_title, 0, 0u, 0u, 0u);
+        put_text_field(&data.focus_v2.hint_sub_content, blank_hint_sub_content, 0, 0u, 0u, 0u);
+        put_text_field(&data.focus_v2.hint_special_title, blank_hint_special, 0, 0u, 0u, 0u);
     }
 
     if (slot->template_kind == LUMINKIT_ISLAND_TPL_PROGRESS ||
@@ -598,8 +632,17 @@ static int32_t focus_dispatch_slot(const struct luminkit_focus_hw_cfg *cfg,
         data.focus_v2.has_progress = 0u;
         data.focus_v2.progress = 0u;
     }
-    data.focus_v2.has_updatable = 1u;
-    data.focus_v2.updatable = 1u;
+    if (cfg->mode == LUMINKIT_FOCUS_MODE_ANALYZE_INSERT_V8_9P && allow_vibrate) {
+        /* Band 9 Pro 3.1.190: is_focus_message_update (0x0C2AF7A4) reads
+         * focus_v2.updatable; 1 suppresses screen wake and run_custom_vibration
+         * (0x0C2AF80C). Since remove_list_fn already removed any prior node,
+         * clear updatable on fresh attach to trigger full popup + stock alert. */
+        data.focus_v2.has_updatable = 0u;
+        data.focus_v2.updatable = 0u;
+    } else {
+        data.focus_v2.has_updatable = 1u;
+        data.focus_v2.updatable = 1u;
+    }
     data.focus_v2.has_sequence = 1u;
     data.focus_v2.sequence = s_focus_seq;
 
@@ -689,6 +732,7 @@ static int32_t focus_dispatch_slot(const struct luminkit_focus_hw_cfg *cfg,
     }
 
     if (rc == LUMINKIT_OK && allow_vibrate &&
+        cfg->mode != LUMINKIT_FOCUS_MODE_ANALYZE_INSERT_V8_9P &&
         (slot->flags & LUMINKIT_ISLAND_FLAG_VIBRATE) != 0u &&
         ctx != 0 && canopus_services_has(ctx, CANOPUS_SVC_HAPTICS, 1) &&
         ctx->haptics != 0 && ctx->haptics->vibrate_preset != 0) {

@@ -16,7 +16,7 @@ LuminKit 为快应用提供统一的双通道 SDK：[`sdk/quickapp/luminkit-sdk.
    - 在 **`q66`（Band 11）、`o66`（Band 10）、`n67`（Band 9 Pro）**：上游 Canopus ADR-CAN-014 尚未落地。
 2. **自动降级为单文件覆盖写 JSON 信箱（Universal QuickApp SDK）**
    - 当原生 `@app-module/luminkit` 不可用时，`luminkit-sdk.js` 自动通过 `@system.file` 向快应用沙箱内的固定单文件写入请求（<= 4096 字节，`internal://files/luminkit_ipc_req.json` + `internal://cache/` 双写），并在 `luminkit_ipc_ack.json` 读取回执（已于 Mirage `q66ys 4.100.230` 实机端到端验证通过）。
-   - LuminKit 后台每 **2 秒** 对已知快应用信箱做一次轻量 `stat()` 探测（无变更不读盘），并每 **30 秒**（外加激活时 1 次）自动扫描新安装的快应用信箱目录。
+   - LuminKit 后台每 **2 秒** 对已知快应用信箱做一次轻量 `stat()` 探测（无变更不读盘；在 `st.mtime == 0` 的文件系统如 Band 9 Pro `3.1.190` 上自动改用 FNV-1a 内容指纹检测同长度更新），并每 **30 秒**（外加激活时 1 次）自动扫描新安装的快应用信箱目录（同时覆盖 HyperOS 3/4 的 `<root>/<pkg>/files/luminkit_ipc_req.json` 与 Band 9 Pro 直连映射的 `/data/quickapp/{files,cache}/<pkg>/luminkit_ipc_req.json`）。
    - JSON 信箱目前已支持操作：`caps`、`notify.post`、`notify.cancel`、`notify.getQuota`、`island.publish`、`island.update`、`island.dismiss`、`sched.set`、`sched.cancel`。
 
 ### 核心设计原则
