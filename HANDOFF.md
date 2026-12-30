@@ -6,7 +6,21 @@
 
 ## Latest Handoff Entry
 
-- **Date**: 2026-12-29 (Branch `feat/notification-focus-sdk` — Universal Notification & Focus V2 SDK, ABI 1.4)
+- **Date**: 2026-12-30 (Branch `feat/notification-focus-sdk` — Band 9 Pro `3.1.190` Focus V2 `.rodata` In-Place Write Fix)
+- **Root Cause**: Direct disassembly + Unicorn ARMv8-M emulation against real Band 9 Pro `3.1.190` `vela_ap.bin` (SHA-256 `3e264bc267431ec71843cc7c2e4acd928b9280ea39ee1cd888636adcebabf82f`) confirmed `title_string_deal` (`0x0C2AA6F4`) unconditionally writes `strb` in place (including trailing `'\0'` even without rich-text tags) on `basic_title` / `basic_content` / `basic_sub_title` / `basic_sub_content` / `basic_special_title`. Passing `.rodata` `" "` literals risks illegal writes on RO XIP/MPU mappings and mutates slot buffers across refreshes.
+- **Changes**:
+  - `src/focus_backend.c`: Copied `app_name`, `title`, `subtitle`, `ticker`, `hint_label`, `hint_value`, and all `" "` placeholder fields into writable stack buffers before invoking firmware Focus V2 entry points.
+  - `tests/host/test_luminkit.c`: Added in-place `'\0'` write-back simulation (`tf_analyze_write_nul`) across all 10 `basic_*` / `hint_*` `focus_v2` text fields in `tf_analyze`.
+  - Audited `src/manager_ui.c`: confirmed strictly native Canopus UI (`navigation_page`, `section`, `status_row`, `switch_row`, `action_row` only; compatible with Band 9 Pro `caps=0x00040013`).
+- **Verification**:
+  - Host C suite (`mingw64 gcc`, `-std=c11 -Wall -Wextra -Werror`, `_canopus_upstream` headers): `PASS: all LuminKit host tests passed`.
+  - ARMv8-M freestanding cross-compile (`thumbv8m.main-none-eabi`, `-DLUMINKIT_TARGET_BAND9P_190=1`, `-O2 -Wall -Wextra -Werror`) for `focus_backend.c`, `target_adapter.c`, `manager_ui.c`, `ipc_mailbox.c`: PASS.
+  - Physical Band 9 Pro hardware: `NOT_PROBED`.
+  - Note: `dist/luminkit-0.1.0.canopus` is gitignored and was not regenerated in this commit; rebuild via `scripts/package.sh` on a toolchain with `canopus` CLI matching `_canopus_upstream` (`CANOPUS_SVC_QUICKAPP`).
+
+---
+
+## Previous Entry (2026-12-29 — Universal Notification & Focus V2 SDK, ABI 1.4)
 - **Milestone**:
   1. Integrated shared native **Focus V2 / Super Island** backend (`include/luminkit_focus_backend.h`, `src/focus_backend.c`) with zero embedded icons, zero business restrictions (no `lead_min`, no normal-vs-focus mutual exclusion), pure 32-bit date formatting, runtime hex address parsing, and dynamic multi-app icon staging (with automatic LVGL v9 -> v8 4B header conversion on Band 9 Pro).
   2. Wired native Focus V2 into `xiaomi-band-10-pro-3.101.043` (Mode A, `scene=2`), `xiaomi-band-11-4.100.211` (Mode A, `scene=2`, OS4 `+0x140` zeroed), and added new targets `xiaomi-band-10-3.1.33` (Mode B, combined `memset(88B)->analyze->insert`), `xiaomi-band-10-3.1.28` (baseline notify only, fail-closed focus), and `xiaomi-band-9-pro-3.1.190` (Mode C, `scene=0`, `heap_free` on `msg[7..8]` only). Kept `xiaomi-band-11-4.100.230` `super_island` strictly fail-closed (`LUMINKIT_BACKEND_STUB`).

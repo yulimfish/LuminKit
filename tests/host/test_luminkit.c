@@ -1574,6 +1574,17 @@ static uint32_t s_fake_icon_a = 1u;
 static uint32_t s_fake_icon_b = 2u;
 static uint32_t s_fake_user_data = 3u;
 
+static void tf_analyze_write_nul(const char *s)
+{
+    /* Mirrors Band 9 Pro 3.1.190 title_string_deal (0x0C2AA6F4), which writes
+     * back every byte including trailing '\0' in place (faults on .rodata). */
+    char *w = (char *)(uintptr_t)s;
+    size_t n;
+    if (w == NULL) return;
+    n = strlen(w);
+    w[n] = '\0';
+}
+
 static void tf_analyze(void *msg, const void *nd)
 {
     const struct luminkit_pb_notify_data *d = (const struct luminkit_pb_notify_data *)nd;
@@ -1582,6 +1593,17 @@ static void tf_analyze(void *msg, const void *nd)
     TF.last_scene = d->focus_v2.scene;
     /* Verify msg was zeroed by caller before analyze */
     assert(m[0] == 0u && m[21] == 0u);
+    /* Verify all text fields point to writable memory (never .rodata literals) */
+    tf_analyze_write_nul(d->focus_v2.basic_title.chars);
+    tf_analyze_write_nul(d->focus_v2.basic_sub_title.chars);
+    tf_analyze_write_nul(d->focus_v2.basic_content.chars);
+    tf_analyze_write_nul(d->focus_v2.basic_sub_content.chars);
+    tf_analyze_write_nul(d->focus_v2.basic_special_title.chars);
+    tf_analyze_write_nul(d->focus_v2.hint_title.chars);
+    tf_analyze_write_nul(d->focus_v2.hint_content.chars);
+    tf_analyze_write_nul(d->focus_v2.hint_sub_title.chars);
+    tf_analyze_write_nul(d->focus_v2.hint_sub_content.chars);
+    tf_analyze_write_nul(d->focus_v2.hint_special_title.chars);
     m[7] = (uint32_t)(uintptr_t)&s_fake_icon_a;
     m[8] = (uint32_t)(uintptr_t)&s_fake_icon_b;
     m[21] = (uint32_t)(uintptr_t)&s_fake_user_data;
