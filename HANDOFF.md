@@ -4,7 +4,27 @@
 
 ---
 
-## Latest Handoff Entry (Band 9 Pro 3.1.190 Focus V2, Notify Fallback & Mailbox Fixes)
+## Latest Handoff Entry (Band 9 Pro 3.1.190 Normal Notification `48×48` LVGL v8 Icon Auto-Downscale)
+
+- **Date**: 2026-12-31 (Author: Sha-ma / Antigravity)
+- **Changes** (ABI remains `1.5`, zero embedded icons, zero business logic):
+  1. **LVGL v8 `48×48` Normal Notification Icon Staging & Downscaling (`include/luminkit_focus_backend.h`, `src/focus_backend.c`)**:
+     - Added freestanding streaming 2×2 box-filter downscaler (`s_downscale_row0[384]`, `s_downscale_row1[384]`, `s_downscale_out[192]`, zero malloc, zero 64-bit division) reusing `luminkit_focus_encode_lvgl_v8_hdr(v8hdr, 48u, 48u)` (volatile byte writes, `0x0600C005` LE).
+     - Added `luminkit_focus_stage_notify_icon_v8()`: downscales full `96×96` LVGL v9 (`36,876` B) / v8 (`36,868` B) icons to `48×48` LVGL v8 `cf=5` (`9,220` B, matching Band 9 Pro `3.1.190` `notifications.res` standard icon size), header-transcodes non-`96×96` LVGL v9 icons (e.g. `48×48` `9,228` B → `9,220` B), and passes through already-`48×48` LVGL v8 or unknown formats unchanged. Stages to `<data_path>/nicon_<safe_owner>.bin` (or `/data/app/notifications/small/<safe_owner>.bin` fallback) with `mtime`-aware cache reuse.
+     - Updated `copy_icon_file()` / `luminkit_focus_stage_icon()` so when `is_lvgl_v8 != 0` and `small_icon_path` is omitted, a full `96×96` `icon_path` stays `96×96` (`36,868` B) for `icon/` and auto-downscales to `48×48` (`9,220` B) for `small/` (preserving small synthetic stub tests).
+  2. **Band 9 Pro Adapter Wiring (`targets/xiaomi-band-9-pro-3.1.190/adapter.c`)**:
+     - `b9p_190_notify_dispatch()` now passes `req->icon_path` through `luminkit_focus_stage_notify_icon_v8()` before calling `ctx->notify->post_with_icon()`, keeping existing `post_with_icon -> post` and `miwear_vibrator_run @ 0x0C45DC69` fallbacks intact.
+  3. **Tests & Docs (`tests/host/test_luminkit.c`, `targets/xiaomi-band-9-pro-3.1.190/README.md`, `docs/quickapp-api.md`)**:
+     - Added `test_b9p_notify_icon_v8()` verifying `48×48` v8 header encoding, full `96×96` v9→`48×48` v8 & v8→`48×48` v8 2×2 box averaging, `48×48` v9→v8 header-only transcode, `48×48` v8 passthrough, and `luminkit_focus_stage_icon()` split sizes (`36,868` B big / `9,220` B small).
+- **Verification**:
+  - Host C unit tests (`LLVM clang`, `-std=c11 -O1 -g -Wall -Wextra -Werror`, `_canopus_upstream` headers, including `widget_draw.c` and `test_b9p_notify_icon_v8`): `PASS: all LuminKit host tests passed` (exit 0).
+  - 6-target `canopus package --build` & `canopus package verify` (`CANOPUS_WERROR=1` against `_canopus_upstream`): all 6 ELFs `summary: PASS` (`19 sections, 0 undefined, 1 ctors, 0 dtors`); `package OK: luminkit v0.1.0 (6 artifact(s))`; `dist/luminkit-0.1.0.canopus` = `462,848` B (`452.00 KiB`, `< 1 MB`). Band 9 Pro `3.1.190` ELF SHA-256: `f96a55047ab16c9f4395c386f144d580c89598292190c6021795b40f21316946` (`123,898` resident B).
+  - Mirage emulator re-run: `PENDING`.
+  - Physical Band 9 Pro hardware: `NOT_PROBED`.
+
+---
+
+## Previous Handoff Entry (Band 9 Pro 3.1.190 Focus V2, Notify Fallback & Mailbox Fixes)
 
 - **Date**: 2026-12-30 (Author: Sha-ma / Antigravity)
 - **Changes** (ABI remains `1.5`, zero business logic / zero embedded icons):

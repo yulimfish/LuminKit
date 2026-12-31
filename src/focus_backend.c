@@ -71,6 +71,9 @@ struct focus_tracked_slot {
 static struct focus_tracked_slot s_focus_slots[LUMINKIT_MAX_ISLANDS];
 static uint32_t s_focus_seq;
 static uint8_t s_icon_copy_buf[FOCUS_ICON_CHUNK];
+static uint8_t s_downscale_row0[96u * 4u];
+static uint8_t s_downscale_row1[96u * 4u];
+static uint8_t s_downscale_out[48u * 4u];
 
 #ifdef LUMINKIT_HOST_TEST
 static struct luminkit_focus_host_ops s_host_ops;
@@ -321,18 +324,112 @@ static int32_t append_path(char *out, uint32_t cap, const char *a, const char *b
     return LUMINKIT_OK;
 }
 
+static int32_t focus_read_exact(const struct canopus_context_v1 *ctx,
+                                int32_t fd, uint8_t *buf, uint32_t len)
+{
+    uint32_t got = 0u;
+    while (got < len) {
+        int32_t n = ctx->fs->read(ctx, fd, buf + got, len - got);
+        if (n <= 0) return LUMINKIT_ERR_IO;
+        got += (uint32_t)n;
+    }
+    return LUMINKIT_OK;
+}
+
+static int32_t focus_write_exact(const struct canopus_context_v1 *ctx,
+                                 int32_t fd, const uint8_t *buf, uint32_t len)
+{
+    uint32_t put = 0u;
+    while (put < len) {
+        int32_t n = ctx->fs->write(ctx, fd, buf + put, len - put);
+        if (n <= 0) return LUMINKIT_ERR_IO;
+        put += (uint32_t)n;
+    }
+    return LUMINKIT_OK;
+}
+
+/* Parse LVGL v9 (cf=0x10 ARGB8888, 12B hdr) or LVGL v8 (cf=5, 4B hdr).
+ * Returns 1 for v9, 2 for v8, or 0 for unknown/passthrough. */
+static int parse_icon_header(const uint8_t *hdr, int32_t n,
+                             uint16_t *out_w, uint16_t *out_h,
+                             uint32_t *out_hdr_len)
+{
+    if (n >= 12 && hdr[0] == 0x19u && hdr[1] == 0x10u) {
+        *out_w = (uint16_t)((uint16_t)hdr[4] | ((uint16_t)hdr[5] << 8));
+        *out_h = (uint16_t)((uint16_t)hdr[6] | ((uint16_t)hdr[7] << 8));
+        *out_hdr_len = 12u;
+        return 1;
+    }
+    if (n >= 4 && (hdr[0] & 0x1Fu) == 5u) {
+        uint32_t hdr32 = (uint32_t)hdr[0] |
+                         ((uint32_t)hdr[1] << 8) |
+                         ((uint32_t)hdr[2] << 16) |
+                         ((uint32_t)hdr[3] << 24);
+        *out_w = (uint16_t)((hdr32 >> 10) & 0x7FFu);
+        *out_h = (uint16_t)((hdr32 >> 21) & 0x7FFu);
+        *out_hdr_len = 4u;
+        return 2;
+    }
+    return 0;
+}
+
+static int32_t downscale_96_to_48_v8(const struct canopus_context_v1 *ctx,
+                                     int32_t sfd, int32_t dfd)
+{
+    uint8_t v8hdr[4];
+    uint32_t y;
+    uint32_t x;
+    uint32_t c;
+
+    luminkit_focus_encode_lvgl_v8_hdr(v8hdr, 48u, 48u);
+    if (focus_write_exact(ctx, dfd, v8hdr, 4u) != LUMINKIT_OK) {
+        return LUMINKIT_ERR_IO;
+    }
+    for (y = 0u; y < 48u; y++) {
+        if (focus_read_exact(ctx, sfd, s_downscale_row0, sizeof(s_downscale_row0)) != LUMINKIT_OK ||
+            focus_read_exact(ctx, sfd, s_downscale_row1, sizeof(s_downscale_row1)) != LUMINKIT_OK) {
+            return LUMINKIT_ERR_IO;
+        }
+        for (x = 0u; x < 48u; x++) {
+            uint32_t sx0 = x * 8u;
+            uint32_t sx1 = sx0 + 4u;
+            uint32_t dx = x * 4u;
+            for (c = 0u; c < 4u; c++) {
+                uint32_t sum = (uint32_t)s_downscale_row0[sx0 + c] +
+                               (uint32_t)s_downscale_row0[sx1 + c] +
+                               (uint32_t)s_downscale_row1[sx0 + c] +
+                               (uint32_t)s_downscale_row1[sx1 + c] + 2u;
+                s_downscale_out[dx + c] = (uint8_t)(sum >> 2);
+            }
+        }
+        if (focus_write_exact(ctx, dfd, s_downscale_out, sizeof(s_downscale_out)) != LUMINKIT_OK) {
+            return LUMINKIT_ERR_IO;
+        }
+    }
+    return LUMINKIT_OK;
+}
+
 static int32_t copy_icon_file(const struct canopus_context_v1 *ctx,
                               const char *dst_dir,
                               const char *dst_path,
                               const char *src_path,
-                              uint8_t is_lvgl_v8)
+                              uint8_t is_lvgl_v8,
+                              uint8_t force_48_small)
 {
     struct canopus_fs_stat src_st;
     struct canopus_fs_stat dst_st;
+    int has_stat = 0;
     int32_t sfd = -1;
     int32_t dfd = -1;
-    uint32_t first = 1u;
+    uint8_t hdr_buf[12];
+    int32_t hdr_n;
+    uint16_t w = 0u;
+    uint16_t h = 0u;
+    uint32_t src_hdr_len = 0u;
+    int fmt = 0;
+    int do_downscale = 0;
     int32_t n;
+    int32_t rc = LUMINKIT_OK;
 
     if (src_path == 0 || src_path[0] == '\0') return LUMINKIT_OK;
     if (ctx == 0 || !canopus_services_has(ctx, CANOPUS_SVC_FS, 1) ||
@@ -341,14 +438,37 @@ static int32_t copy_icon_file(const struct canopus_context_v1 *ctx,
         return LUMINKIT_ERR_UNSUPPORTED;
     }
 
+    canopus_memset(&src_st, 0, sizeof(src_st));
     if (ctx->fs->stat != 0) {
-        uint32_t expect_sz;
         if (ctx->fs->stat(ctx, src_path, &src_st) != 0 || src_st.size == 0u) {
             return LUMINKIT_ERR_NOTFOUND;
         }
-        expect_sz = (is_lvgl_v8 && src_st.size > 12u) ? (src_st.size - 8u) : src_st.size;
+        has_stat = 1;
+    }
+
+    sfd = ctx->fs->open(ctx, src_path, CANOPUS_FS_READ);
+    if (sfd < 0) return LUMINKIT_ERR_IO;
+    hdr_n = ctx->fs->read(ctx, sfd, hdr_buf, sizeof(hdr_buf));
+    (void)ctx->fs->close(ctx, sfd);
+    if (hdr_n < 0) return LUMINKIT_ERR_IO;
+
+    fmt = parse_icon_header(hdr_buf, hdr_n, &w, &h, &src_hdr_len);
+    if (is_lvgl_v8 && force_48_small && fmt != 0 && w == 96u && h == 96u &&
+        (!has_stat || src_st.size >= src_hdr_len + (96u * 96u * 4u))) {
+        do_downscale = 1;
+    }
+
+    if (has_stat) {
+        uint32_t expect_sz;
+        if (do_downscale) {
+            expect_sz = 4u + (48u * 48u * 4u);
+        } else if (is_lvgl_v8 && fmt == 1 && src_st.size > 12u) {
+            expect_sz = src_st.size - 8u;
+        } else {
+            expect_sz = src_st.size;
+        }
         if (ctx->fs->stat(ctx, dst_path, &dst_st) == 0 &&
-            (dst_st.size == src_st.size || dst_st.size == expect_sz) &&
+            dst_st.size == expect_sz &&
             dst_st.mtime >= src_st.mtime) {
             return LUMINKIT_OK; /* already up-to-date */
         }
@@ -369,36 +489,34 @@ static int32_t copy_icon_file(const struct canopus_context_v1 *ctx,
         return LUMINKIT_ERR_IO;
     }
 
-    while ((n = ctx->fs->read(ctx, sfd, s_icon_copy_buf, FOCUS_ICON_CHUNK)) > 0) {
-        const uint8_t *wptr = s_icon_copy_buf;
-        uint32_t wlen = (uint32_t)n;
-        if (first && is_lvgl_v8 && wlen >= 12u &&
-            s_icon_copy_buf[0] == 0x19u && s_icon_copy_buf[1] == 0x10u) {
-            uint16_t w = (uint16_t)((uint16_t)s_icon_copy_buf[4] |
-                                    ((uint16_t)s_icon_copy_buf[5] << 8));
-            uint16_t h = (uint16_t)((uint16_t)s_icon_copy_buf[6] |
-                                    ((uint16_t)s_icon_copy_buf[7] << 8));
-            uint8_t v8hdr[4];
+    if (do_downscale) {
+        rc = focus_read_exact(ctx, sfd, hdr_buf, src_hdr_len);
+        if (rc == LUMINKIT_OK) {
+            rc = downscale_96_to_48_v8(ctx, sfd, dfd);
+        }
+    } else if (is_lvgl_v8 && fmt == 1) {
+        uint8_t v8hdr[4];
+        rc = focus_read_exact(ctx, sfd, hdr_buf, 12u);
+        if (rc == LUMINKIT_OK) {
             luminkit_focus_encode_lvgl_v8_hdr(v8hdr, w, h);
-            if (ctx->fs->write(ctx, dfd, v8hdr, 4u) != 4) {
-                (void)ctx->fs->close(ctx, dfd);
-                (void)ctx->fs->close(ctx, sfd);
-                return LUMINKIT_ERR_IO;
-            }
-            wptr = s_icon_copy_buf + 12u;
-            wlen -= 12u;
+            rc = focus_write_exact(ctx, dfd, v8hdr, 4u);
         }
-        first = 0u;
-        if (wlen > 0u && ctx->fs->write(ctx, dfd, wptr, wlen) != (int32_t)wlen) {
-            (void)ctx->fs->close(ctx, dfd);
-            (void)ctx->fs->close(ctx, sfd);
-            return LUMINKIT_ERR_IO;
+        while (rc == LUMINKIT_OK &&
+               (n = ctx->fs->read(ctx, sfd, s_icon_copy_buf, FOCUS_ICON_CHUNK)) > 0) {
+            rc = focus_write_exact(ctx, dfd, s_icon_copy_buf, (uint32_t)n);
         }
+        if (rc == LUMINKIT_OK && n < 0) rc = LUMINKIT_ERR_IO;
+    } else {
+        while ((n = ctx->fs->read(ctx, sfd, s_icon_copy_buf, FOCUS_ICON_CHUNK)) > 0) {
+            rc = focus_write_exact(ctx, dfd, s_icon_copy_buf, (uint32_t)n);
+            if (rc != LUMINKIT_OK) break;
+        }
+        if (rc == LUMINKIT_OK && n < 0) rc = LUMINKIT_ERR_IO;
     }
 
     (void)ctx->fs->close(ctx, dfd);
     (void)ctx->fs->close(ctx, sfd);
-    return (n < 0) ? LUMINKIT_ERR_IO : LUMINKIT_OK;
+    return rc;
 }
 
 int32_t luminkit_focus_stage_icon(const struct canopus_context_v1 *ctx,
@@ -411,6 +529,7 @@ int32_t luminkit_focus_stage_icon(const struct canopus_context_v1 *ctx,
     char dst_big[LUMINKIT_PATH_MAX];
     char dst_small[LUMINKIT_PATH_MAX];
     const char *eff_small;
+    uint8_t force_48_small;
     int32_t rc;
 
     if ((icon_path == 0 || icon_path[0] == '\0') &&
@@ -423,17 +542,156 @@ int32_t luminkit_focus_stage_icon(const struct canopus_context_v1 *ctx,
     if (icon_path != 0 && icon_path[0] != '\0') {
         rc = append_path(dst_big, sizeof(dst_big), FOCUS_ICON_DIR_BIG "/", safe_owner, ".bin");
         if (rc == LUMINKIT_OK) {
-            (void)copy_icon_file(ctx, FOCUS_ICON_DIR_BIG, dst_big, icon_path, is_lvgl_v8);
+            (void)copy_icon_file(ctx, FOCUS_ICON_DIR_BIG, dst_big, icon_path, is_lvgl_v8, 0u);
         }
     }
+    force_48_small = (uint8_t)((is_lvgl_v8 && (small_icon_path == 0 || small_icon_path[0] == '\0')) ? 1u : 0u);
     eff_small = (small_icon_path != 0 && small_icon_path[0] != '\0')
         ? small_icon_path : icon_path;
     if (eff_small != 0 && eff_small[0] != '\0') {
         rc = append_path(dst_small, sizeof(dst_small), FOCUS_ICON_DIR_SMALL "/", safe_owner, ".bin");
         if (rc == LUMINKIT_OK) {
-            (void)copy_icon_file(ctx, FOCUS_ICON_DIR_SMALL, dst_small, eff_small, is_lvgl_v8);
+            (void)copy_icon_file(ctx, FOCUS_ICON_DIR_SMALL, dst_small, eff_small, is_lvgl_v8, force_48_small);
         }
     }
+    return LUMINKIT_OK;
+}
+
+int32_t luminkit_focus_stage_notify_icon_v8(const struct canopus_context_v1 *ctx,
+                                            const char *owner_id,
+                                            const char *src_path,
+                                            char *out_path,
+                                            uint32_t out_cap)
+{
+    struct canopus_fs_stat src_st;
+    struct canopus_fs_stat dst_st;
+    int has_stat = 0;
+    uint8_t hdr_buf[12];
+    int32_t hdr_n;
+    uint16_t w = 0u;
+    uint16_t h = 0u;
+    uint32_t src_hdr_len = 0u;
+    int fmt = 0;
+    int has_full_96 = 0;
+    char safe_owner[LUMINKIT_OWNER_ID_MAX];
+    char data_root[CANOPUS_FS_PATH_MAX];
+    char rel_buf[LUMINKIT_PATH_MAX];
+    char dst_path[LUMINKIT_PATH_MAX];
+    const char *rel_name = 0;
+    uint32_t expect_dst_sz = 0u;
+    int32_t sfd = -1;
+    int32_t dfd = -1;
+    int32_t n;
+    int32_t rc;
+
+    if (out_path == 0 || out_cap == 0u) return LUMINKIT_ERR_ARGUMENT;
+    if (src_path == 0 || src_path[0] == '\0') {
+        out_path[0] = '\0';
+        return LUMINKIT_OK;
+    }
+    (void)luminkit_str_copy(out_path, out_cap, src_path);
+
+    if (ctx == 0 || !canopus_services_has(ctx, CANOPUS_SVC_FS, 1) ||
+        ctx->fs == 0 || ctx->fs->open == 0 || ctx->fs->read == 0 ||
+        ctx->fs->write == 0 || ctx->fs->close == 0) {
+        return LUMINKIT_OK;
+    }
+
+    canopus_memset(&src_st, 0, sizeof(src_st));
+    if (ctx->fs->stat != 0) {
+        if (ctx->fs->stat(ctx, src_path, &src_st) != 0 || src_st.size == 0u) {
+            return LUMINKIT_OK; /* passthrough; let firmware report/fallback */
+        }
+        has_stat = 1;
+    }
+
+    sfd = ctx->fs->open(ctx, src_path, CANOPUS_FS_READ);
+    if (sfd < 0) return LUMINKIT_OK;
+    hdr_n = ctx->fs->read(ctx, sfd, hdr_buf, sizeof(hdr_buf));
+    (void)ctx->fs->close(ctx, sfd);
+    if (hdr_n < 0) return LUMINKIT_OK;
+
+    fmt = parse_icon_header(hdr_buf, hdr_n, &w, &h, &src_hdr_len);
+    if (fmt == 0) return LUMINKIT_OK; /* unknown format: passthrough */
+
+    has_full_96 = (w == 96u && h == 96u &&
+                   (!has_stat || src_st.size >= src_hdr_len + (96u * 96u * 4u)));
+    if (fmt == 2 && !has_full_96) {
+        return LUMINKIT_OK; /* already LVGL v8 (e.g. 48x48 or 32x32): passthrough */
+    }
+
+    if (luminkit_focus_sanitize_owner(safe_owner, sizeof(safe_owner), owner_id) != LUMINKIT_OK) {
+        (void)luminkit_str_copy(safe_owner, sizeof(safe_owner), "default");
+    }
+
+    if (canopus_fs_data_path(ctx, data_root, sizeof(data_root)) != 0) {
+        rc = append_path(rel_buf, sizeof(rel_buf), "nicon_", safe_owner, ".bin");
+        if (rc != LUMINKIT_OK) return LUMINKIT_ERR_ARGUMENT;
+        rc = append_path(dst_path, sizeof(dst_path), data_root, "/", rel_buf);
+        if (rc != LUMINKIT_OK) return LUMINKIT_ERR_ARGUMENT;
+        rel_name = rel_buf;
+    } else {
+        rc = append_path(dst_path, sizeof(dst_path), FOCUS_ICON_DIR_SMALL "/", safe_owner, ".bin");
+        if (rc != LUMINKIT_OK) return LUMINKIT_ERR_ARGUMENT;
+        rel_name = 0;
+    }
+
+    if (has_full_96) {
+        expect_dst_sz = 4u + (48u * 48u * 4u);
+    } else if (has_stat && src_st.size > 12u) {
+        expect_dst_sz = src_st.size - 8u;
+    }
+
+    if (has_stat && src_st.mtime > 0u && expect_dst_sz > 0u &&
+        ctx->fs->stat(ctx, dst_path, &dst_st) == 0 &&
+        dst_st.size == expect_dst_sz &&
+        dst_st.mtime >= src_st.mtime) {
+        (void)luminkit_str_copy(out_path, out_cap, dst_path);
+        return LUMINKIT_OK;
+    }
+
+    if (rel_name == 0 && ctx->fs->mkdir != 0) {
+        (void)ctx->fs->mkdir(ctx, "/data/app");
+        (void)ctx->fs->mkdir(ctx, "/data/app/notifications");
+        (void)ctx->fs->mkdir(ctx, FOCUS_ICON_DIR_SMALL);
+    }
+
+    sfd = ctx->fs->open(ctx, src_path, CANOPUS_FS_READ);
+    if (sfd < 0) return LUMINKIT_ERR_IO;
+
+    dfd = -1;
+    if (rel_name != 0) {
+        dfd = ctx->fs->open(ctx, rel_name, CANOPUS_FS_WRITE | CANOPUS_FS_CREATE | CANOPUS_FS_TRUNC);
+    }
+    if (dfd < 0) {
+        dfd = ctx->fs->open(ctx, dst_path, CANOPUS_FS_WRITE | CANOPUS_FS_CREATE | CANOPUS_FS_TRUNC);
+    }
+    if (dfd < 0) {
+        (void)ctx->fs->close(ctx, sfd);
+        return LUMINKIT_ERR_IO;
+    }
+
+    rc = focus_read_exact(ctx, sfd, hdr_buf, src_hdr_len);
+    if (rc == LUMINKIT_OK) {
+        if (has_full_96) {
+            rc = downscale_96_to_48_v8(ctx, sfd, dfd);
+        } else {
+            uint8_t v8hdr[4];
+            luminkit_focus_encode_lvgl_v8_hdr(v8hdr, w, h);
+            rc = focus_write_exact(ctx, dfd, v8hdr, 4u);
+            while (rc == LUMINKIT_OK &&
+                   (n = ctx->fs->read(ctx, sfd, s_icon_copy_buf, FOCUS_ICON_CHUNK)) > 0) {
+                rc = focus_write_exact(ctx, dfd, s_icon_copy_buf, (uint32_t)n);
+            }
+            if (rc == LUMINKIT_OK && n < 0) rc = LUMINKIT_ERR_IO;
+        }
+    }
+
+    (void)ctx->fs->close(ctx, dfd);
+    (void)ctx->fs->close(ctx, sfd);
+    if (rc != LUMINKIT_OK) return rc;
+
+    (void)luminkit_str_copy(out_path, out_cap, dst_path);
     return LUMINKIT_OK;
 }
 

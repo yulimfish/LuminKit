@@ -62,7 +62,7 @@ python3 scripts/make_notify_icon.py \
 - `com_example_myapp.bin`（`96×96`，ARGB8888，用于普通通知与焦点卡片大图）
 - `com_example_myapp_small.bin`（`48×48`，ARGB8888，用于超级岛顶部胶囊小图标）
 
-在调用 `notification.post` / `superIsland.publish` 时传入 `iconPath`（及可选的 `smallIconPath`）绝对路径（如 `/data/quickapp/files/com.example.myapp/com_example_myapp.bin` 或随包解压后的实际路径），LuminKit 会自动将其同步至系统 `/data/app/notifications/{icon,small}/<sanitized_owner>.bin`，并在 Band 9 Pro（LVGL v8）上自动执行头格式与色深转码。
+在调用 `notification.post` / `superIsland.publish` 时传入 `iconPath`（及可选的 `smallIconPath`）绝对路径（如 `/data/quickapp/files/com.example.myapp/com_example_myapp.bin` 或随包解压后的实际路径），LuminKit 会自动将其同步至系统 `/data/app/notifications/{icon,small}/<sanitized_owner>.bin`，并在 Band 9 Pro（`3.1.190` / LVGL v8）上自动执行头格式转码（`cf=5` 4B 头）；其中 Band 9 Pro 普通通知与缺省 `smallIconPath` 的小图标还会将完整 `96×96` 图标自动下采样为固件 `notifications.res` 标准的 `48×48`（`9,220` B）。
 
 ---
 

@@ -69,6 +69,8 @@ static int32_t b9p_190_notify_dispatch(
     int vibrate;
     int need_vib = 0;
     int32_t rc = LUMINKIT_ERR_UNSUPPORTED;
+    char staged_icon[LUMINKIT_PATH_MAX];
+    const char *eff_icon = 0;
     (void)notify_id;
 
     if (ctx == 0 || req == 0) return LUMINKIT_ERR_ARGUMENT;
@@ -79,10 +81,20 @@ static int32_t b9p_190_notify_dispatch(
     vibrate = ((req->flags & LUMINKIT_NOTIFY_FLAG_VIBRATE) != 0u &&
                (req->flags & LUMINKIT_NOTIFY_FLAG_SILENT) == 0u) ? 1 : 0;
 
+    eff_icon = req->icon_path;
+    if (req->icon_path != 0 && req->icon_path[0] != '\0') {
+        staged_icon[0] = '\0';
+        if (luminkit_focus_stage_notify_icon_v8(ctx, req->owner_id, req->icon_path,
+                                                staged_icon, sizeof(staged_icon)) == LUMINKIT_OK &&
+            staged_icon[0] != '\0') {
+            eff_icon = staged_icon;
+        }
+    }
+
     if (ctx->notify->post_with_icon != 0 &&
-        (req->icon_path != 0 || vibrate != 0)) {
+        (eff_icon != 0 || vibrate != 0)) {
         rc = ctx->notify->post_with_icon(ctx, req->title, req->body,
-                                         req->icon_path, vibrate);
+                                         eff_icon, vibrate);
         if (rc == CANOPUS_NOTIFY_HAPTIC_SKIPPED) {
             need_vib = vibrate;
         }

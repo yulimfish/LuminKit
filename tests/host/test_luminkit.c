@@ -2251,6 +2251,269 @@ static void test_icon_staging_and_mailbox_poll_dedup(void)
     luminkit_ipc_host_reset();
 }
 
+/* Large static in-memory FS for full 96x96 (36,876 B) / 48x48 (9,220 B) icon tests */
+#define BIG_MFS_SLOTS 12
+#define BIG_MFS_CAP   40000u
+struct big_mem_file {
+    int used;
+    char path[128];
+    uint8_t data[BIG_MFS_CAP];
+    uint32_t len;
+    uint32_t pos;
+    uint32_t mtime;
+};
+static struct big_mem_file s_bmfs[BIG_MFS_SLOTS];
+
+static struct big_mem_file *bmfs_find(const char *path)
+{
+    int i;
+    for (i = 0; i < BIG_MFS_SLOTS; i++) {
+        if (s_bmfs[i].used && strcmp(s_bmfs[i].path, path) == 0) return &s_bmfs[i];
+    }
+    return 0;
+}
+static int32_t bmfs_get_data_path(const struct canopus_context_v1 *ctx, char *buf, uint32_t max_size)
+{
+    const char *p = "/data/canopus/m.luminkit";
+    uint32_t n = (uint32_t)strlen(p);
+    (void)ctx;
+    if (buf == 0 || max_size <= n) return -22;
+    memcpy(buf, p, n + 1u);
+    return (int32_t)n;
+}
+static void bmfs_resolve(const char *path, char out[128])
+{
+    if (path[0] == '/') {
+        strncpy(out, path, 127);
+        out[127] = '\0';
+    } else {
+        snprintf(out, 128, "/data/canopus/m.luminkit/%s", path);
+    }
+}
+static int32_t bmfs_open(const struct canopus_context_v1 *ctx, const char *path, uint32_t flags)
+{
+    char resolved[128];
+    int i;
+    (void)ctx;
+    bmfs_resolve(path, resolved);
+    for (i = 0; i < BIG_MFS_SLOTS; i++) {
+        if (s_bmfs[i].used && strcmp(s_bmfs[i].path, resolved) == 0) {
+            s_bmfs[i].pos = 0u;
+            if ((flags & CANOPUS_FS_TRUNC) != 0u ||
+                ((flags & CANOPUS_FS_WRITE) != 0u && (flags & CANOPUS_FS_APPEND) == 0u)) {
+                s_bmfs[i].len = 0u;
+                s_bmfs[i].mtime++;
+            }
+            return i + 1;
+        }
+    }
+    if ((flags & (CANOPUS_FS_WRITE | CANOPUS_FS_CREATE)) == 0u) return -2;
+    for (i = 0; i < BIG_MFS_SLOTS; i++) {
+        if (!s_bmfs[i].used) {
+            memset(&s_bmfs[i], 0, sizeof(s_bmfs[i]));
+            s_bmfs[i].used = 1;
+            strncpy(s_bmfs[i].path, resolved, 127);
+            s_bmfs[i].mtime = 20u;
+            return i + 1;
+        }
+    }
+    return -12;
+}
+static int32_t bmfs_read(const struct canopus_context_v1 *ctx, int32_t fd, void *buf, uint32_t sz)
+{
+    struct big_mem_file *f;
+    uint32_t rem;
+    uint32_t n;
+    (void)ctx;
+    if (fd <= 0 || fd > BIG_MFS_SLOTS || !s_bmfs[fd - 1].used) return -2;
+    f = &s_bmfs[fd - 1];
+    if (f->pos >= f->len) return 0;
+    rem = f->len - f->pos;
+    n = (sz < rem) ? sz : rem;
+    memcpy(buf, f->data + f->pos, n);
+    f->pos += n;
+    return (int32_t)n;
+}
+static int32_t bmfs_write(const struct canopus_context_v1 *ctx, int32_t fd, const void *buf, uint32_t sz)
+{
+    struct big_mem_file *f;
+    (void)ctx;
+    if (fd <= 0 || fd > BIG_MFS_SLOTS || !s_bmfs[fd - 1].used) return -2;
+    f = &s_bmfs[fd - 1];
+    if (f->pos + sz > BIG_MFS_CAP) return -28;
+    memcpy(f->data + f->pos, buf, sz);
+    f->pos += sz;
+    if (f->pos > f->len) f->len = f->pos;
+    return (int32_t)sz;
+}
+static int32_t bmfs_close(const struct canopus_context_v1 *ctx, int32_t fd)
+{
+    (void)ctx; (void)fd;
+    return 0;
+}
+static int32_t bmfs_stat(const struct canopus_context_v1 *ctx, const char *path, struct canopus_fs_stat *st)
+{
+    char resolved[128];
+    struct big_mem_file *f;
+    (void)ctx;
+    bmfs_resolve(path, resolved);
+    f = bmfs_find(resolved);
+    if (f == 0) return -2;
+    st->size = f->len;
+    st->is_dir = 0u;
+    st->mtime = f->mtime;
+    return 0;
+}
+static int32_t bmfs_mkdir(const struct canopus_context_v1 *ctx, const char *path)
+{
+    (void)ctx; (void)path;
+    return 0;
+}
+
+static void fill_test_96_pixels(uint8_t *px)
+{
+    uint32_t y, x;
+    for (y = 0u; y < 96u; y++) {
+        for (x = 0u; x < 96u; x++) {
+            uint32_t idx = (y * 96u + x) * 4u;
+            /* Deterministic 2x2 blocks so box filter average is exact */
+            if (y < 2u && x < 2u) {
+                px[idx + 0] = 10u; px[idx + 1] = 20u; px[idx + 2] = 30u; px[idx + 3] = 255u;
+                if (x == 1u && y == 1u) {
+                    px[idx + 0] = 50u; px[idx + 1] = 60u; px[idx + 2] = 70u; px[idx + 3] = 255u;
+                }
+            } else {
+                px[idx + 0] = (uint8_t)((x * 2u) & 0xFFu);
+                px[idx + 1] = (uint8_t)((y * 2u) & 0xFFu);
+                px[idx + 2] = (uint8_t)((x + y) & 0xFFu);
+                px[idx + 3] = 0xFEu;
+            }
+        }
+    }
+}
+
+static struct big_mem_file *bmfs_seed(const char *path, uint32_t mtime, uint32_t len)
+{
+    int i;
+    for (i = 0; i < BIG_MFS_SLOTS; i++) {
+        if (!s_bmfs[i].used) {
+            memset(&s_bmfs[i], 0, sizeof(s_bmfs[i]));
+            s_bmfs[i].used = 1;
+            strncpy(s_bmfs[i].path, path, 127);
+            s_bmfs[i].mtime = mtime;
+            s_bmfs[i].len = len;
+            return &s_bmfs[i];
+        }
+    }
+    assert(0 && "BIG_MFS_SLOTS exhausted");
+    return 0;
+}
+
+static void test_b9p_notify_icon_v8(void)
+{
+    struct canopus_context_v1 ctx;
+    struct canopus_fs_obj bmfs_obj;
+    struct big_mem_file *in_f;
+    struct big_mem_file *out_f;
+    char out_path[LUMINKIT_PATH_MAX];
+    uint8_t v8hdr[4];
+    uint32_t i;
+
+    /* 48x48 LVGL v8 cf=5 header must equal 0x0600C005 little-endian */
+    luminkit_focus_encode_lvgl_v8_hdr(v8hdr, 48u, 48u);
+    assert(v8hdr[0] == 0x05u && v8hdr[1] == 0xC0u && v8hdr[2] == 0x00u && v8hdr[3] == 0x06u);
+
+    fake_reset();
+    memset(s_bmfs, 0, sizeof(s_bmfs));
+    memset(&bmfs_obj, 0, sizeof(bmfs_obj));
+    bmfs_obj.open = bmfs_open;
+    bmfs_obj.read = bmfs_read;
+    bmfs_obj.write = bmfs_write;
+    bmfs_obj.close = bmfs_close;
+    bmfs_obj.stat = bmfs_stat;
+    bmfs_obj.mkdir = bmfs_mkdir;
+    bmfs_obj.get_data_path = bmfs_get_data_path;
+
+    ctx = make_ctx("host-test", 0);
+    ctx.fs = &bmfs_obj;
+
+    /* Case 1: Full 96x96 LVGL v9 (36,876 B) -> 48x48 LVGL v8 cf=5 (9,220 B) */
+    in_f = bmfs_seed("/data/files/icon96_v9.bin", 10u, 12u + 96u * 96u * 4u);
+    in_f->data[0] = 0x19u; in_f->data[1] = 0x10u;
+    in_f->data[4] = 96u;   in_f->data[6] = 96u;
+    fill_test_96_pixels(in_f->data + 12u);
+
+    out_path[0] = '\0';
+    assert(luminkit_focus_stage_notify_icon_v8(&ctx, "com.b9p.v9", "/data/files/icon96_v9.bin",
+                                               out_path, sizeof(out_path)) == LUMINKIT_OK);
+    assert(strcmp(out_path, "/data/canopus/m.luminkit/nicon_com_b9p_v9.bin") == 0);
+    out_f = bmfs_find(out_path);
+    assert(out_f != 0 && out_f->len == 4u + 48u * 48u * 4u);
+    assert(out_f->data[0] == 0x05u && out_f->data[1] == 0xC0u &&
+           out_f->data[2] == 0x00u && out_f->data[3] == 0x06u);
+    /* (10+10+10+50+2)>>2 = 20, (20+20+20+60+2)>>2 = 30, (30+30+30+70+2)>>2 = 40, alpha=255 */
+    assert(out_f->data[4] == 20u && out_f->data[5] == 30u &&
+           out_f->data[6] == 40u && out_f->data[7] == 255u);
+
+    /* Case 2: Full 96x96 LVGL v8 (36,868 B) -> 48x48 LVGL v8 cf=5 (9,220 B) */
+    in_f = bmfs_seed("/data/files/icon96_v8.bin", 11u, 4u + 96u * 96u * 4u);
+    luminkit_focus_encode_lvgl_v8_hdr(in_f->data, 96u, 96u);
+    fill_test_96_pixels(in_f->data + 4u);
+
+    out_path[0] = '\0';
+    assert(luminkit_focus_stage_notify_icon_v8(&ctx, "com.b9p.v8", "/data/files/icon96_v8.bin",
+                                               out_path, sizeof(out_path)) == LUMINKIT_OK);
+    assert(strcmp(out_path, "/data/canopus/m.luminkit/nicon_com_b9p_v8.bin") == 0);
+    out_f = bmfs_find(out_path);
+    assert(out_f != 0 && out_f->len == 9220u);
+    assert(out_f->data[0] == 0x05u && out_f->data[1] == 0xC0u &&
+           out_f->data[2] == 0x00u && out_f->data[3] == 0x06u);
+    assert(out_f->data[4] == 20u && out_f->data[5] == 30u &&
+           out_f->data[6] == 40u && out_f->data[7] == 255u);
+
+    /* Case 3: 48x48 LVGL v9 (9,228 B) -> header-only transcode to 9,220 B */
+    in_f = bmfs_seed("/data/files/icon48_v9.bin", 12u, 12u + 48u * 48u * 4u);
+    in_f->data[0] = 0x19u; in_f->data[1] = 0x10u;
+    in_f->data[4] = 48u;   in_f->data[6] = 48u;
+    for (i = 0u; i < 48u * 48u * 4u; i++) {
+        in_f->data[12u + i] = (uint8_t)(i & 0xFFu);
+    }
+
+    out_path[0] = '\0';
+    assert(luminkit_focus_stage_notify_icon_v8(&ctx, "com.b9p.v9s", "/data/files/icon48_v9.bin",
+                                               out_path, sizeof(out_path)) == LUMINKIT_OK);
+    assert(strcmp(out_path, "/data/canopus/m.luminkit/nicon_com_b9p_v9s.bin") == 0);
+    out_f = bmfs_find(out_path);
+    assert(out_f != 0 && out_f->len == 9220u);
+    assert(out_f->data[0] == 0x05u && out_f->data[1] == 0xC0u &&
+           out_f->data[2] == 0x00u && out_f->data[3] == 0x06u);
+    assert(memcmp(out_f->data + 4u, in_f->data + 12u, 48u * 48u * 4u) == 0);
+
+    /* Case 4: Already 48x48 LVGL v8 (9,220 B) -> zero-copy passthrough */
+    in_f = bmfs_seed("/data/files/icon48_v8.bin", 13u, 9220u);
+    luminkit_focus_encode_lvgl_v8_hdr(in_f->data, 48u, 48u);
+
+    out_path[0] = '\0';
+    assert(luminkit_focus_stage_notify_icon_v8(&ctx, "com.b9p.v8s", "/data/files/icon48_v8.bin",
+                                               out_path, sizeof(out_path)) == LUMINKIT_OK);
+    assert(strcmp(out_path, "/data/files/icon48_v8.bin") == 0);
+    assert(bmfs_find("/data/canopus/m.luminkit/nicon_com_b9p_v8s.bin") == 0);
+
+    /* Case 5: Focus V2 stage_icon with full 96x96 LVGL v9 & NULL small_icon_path on v8:
+     * big icon stays 96x96 (36,868 B), small icon auto-downscales to 48x48 (9,220 B). */
+    assert(luminkit_focus_stage_icon(&ctx, "com.b9p.focus", "/data/files/icon96_v9.bin", 0, 1u) == LUMINKIT_OK);
+    out_f = bmfs_find("/data/app/notifications/icon/com_b9p_focus.bin");
+    assert(out_f != 0 && out_f->len == 36868u);
+    assert(out_f->data[0] == 0x05u && out_f->data[1] == 0x80u &&
+           out_f->data[2] == 0x01u && out_f->data[3] == 0x0Cu);
+    out_f = bmfs_find("/data/app/notifications/small/com_b9p_focus.bin");
+    assert(out_f != 0 && out_f->len == 9220u);
+    assert(out_f->data[0] == 0x05u && out_f->data[1] == 0xC0u &&
+           out_f->data[2] == 0x00u && out_f->data[3] == 0x06u);
+    assert(out_f->data[4] == 20u && out_f->data[5] == 30u &&
+           out_f->data[6] == 40u && out_f->data[7] == 255u);
+}
+
 int main(void)
 {
     test_lifecycle_and_target_guard();
@@ -2266,6 +2529,7 @@ int main(void)
     test_focus_v2_all_modes_and_helpers();
     test_scheduler_and_ipc_mailbox();
     test_icon_staging_and_mailbox_poll_dedup();
+    test_b9p_notify_icon_v8();
     printf("PASS: all LuminKit host tests passed\n");
     return 0;
 }

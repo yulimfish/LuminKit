@@ -149,6 +149,16 @@ int32_t luminkit_focus_stage_icon(const struct canopus_context_v1 *ctx,
                                   const char *small_icon_path,
                                   uint8_t is_lvgl_v8);
 
+/* Stage a normal notification icon for LVGL v8 (Band 9 Pro 3.1.190):
+ * - LVGL v9/v8 96x96 (full >= hdr+36864 B) -> 48x48 LVGL v8 cf=5 (9,220 B)
+ * - LVGL v9 non-96x96 (e.g. 48x48) -> header-only LVGL v8 cf=5 transcode
+ * - Already LVGL v8 (non-96x96) or unknown format -> passthrough (out_path = src_path) */
+int32_t luminkit_focus_stage_notify_icon_v8(const struct canopus_context_v1 *ctx,
+                                            const char *owner_id,
+                                            const char *src_path,
+                                            char *out_path,
+                                            uint32_t out_cap);
+
 /* Read wall-clock epoch seconds using target clock_gettime (returns 0 on failure). */
 uint32_t luminkit_focus_read_wall_sec(const struct luminkit_focus_hw_cfg *cfg);
 
