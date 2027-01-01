@@ -6,7 +6,7 @@
  * from hex strings at runtime via luminkit_focus_parse_hex):
  *   - Mode A (SINGLE_HANDLE):
  *       xiaomi-band-10-pro-3.101.043 (scene=2, HyperOS 3)
- *       xiaomi-band-11-4.100.211     (scene=2, HyperOS 4, +0x140 zeroed)
+ *       xiaomi-band-11-4.100.211     (scene=1, HyperOS 4, +0x140 zeroed)
  *   - Mode B (ANALYZE_INSERT_V9):
  *       xiaomi-band-10-3.1.33        (scene=2, 88B zeroed msg, void remove)
  *   - Mode C (ANALYZE_INSERT_V8_9P):
@@ -29,13 +29,20 @@ extern "C" {
 #define LUMINKIT_FOCUS_FALLBACK_DATE "20261226T093000"
 #define LUMINKIT_FOCUS_DEFAULT_TZ_S  (8 * 3600) /* UTC+8 */
 
+/* Sanity window for firmware clock_gettime(CLOCK_REALTIME):
+ * 1995-01-01 .. 2100-01-01 (accepts Mirage 1999/2000 default RTC,
+ * rejects 0, uptime seconds, and uint32_t-overflow garbage). */
+#define LUMINKIT_FOCUS_CLOCK_MIN_SEC UINT32_C(788918400)
+#define LUMINKIT_FOCUS_CLOCK_MAX_SEC UINT32_C(4102444800)
+
 enum luminkit_focus_mode {
     LUMINKIT_FOCUS_MODE_SINGLE_HANDLE        = 1u,
     LUMINKIT_FOCUS_MODE_ANALYZE_INSERT_V9    = 2u,
     LUMINKIT_FOCUS_MODE_ANALYZE_INSERT_V8_9P = 3u,
 };
 
-/* Binary-exact firmware Focus V2 text slot (16 bytes on 32-bit ARM). */
+/* Binary-exact firmware Focus V2 text slot (12 bytes on 32-bit ARM;
+ * the following 4 bytes hold the next field's has_* boolean + padding). */
 struct luminkit_focus_text {
     const char *chars;   /* +0x00 */
     uint8_t has_color;   /* +0x04 */
@@ -43,7 +50,7 @@ struct luminkit_focus_text {
     uint8_t r;           /* +0x06 */
     uint8_t g;           /* +0x07 */
     uint8_t b;           /* +0x08 */
-    uint8_t _pad_09[7];  /* +0x09..0x0F */
+    uint8_t _pad_09[3];  /* +0x09..0x0B */
 };
 
 /* Binary-exact firmware Focus V2 body (0xC4 = 196 bytes on 32-bit ARM). */
@@ -52,19 +59,35 @@ struct luminkit_pb_focus_v2 {
     uint8_t _pad_01[3];                         /* +0x01..0x03 */
     const char *ticker;                         /* +0x04: never NULL/empty */
     struct luminkit_focus_text basic_title;     /* +0x08 */
+    uint8_t has_basic_sub_title;                /* +0x14 */
+    uint8_t _pad_15[3];                         /* +0x15..0x17 */
     struct luminkit_focus_text basic_sub_title; /* +0x18 */
+    uint8_t has_basic_content;                  /* +0x24 */
+    uint8_t _pad_25[3];                         /* +0x25..0x27 */
     struct luminkit_focus_text basic_content;   /* +0x28 */
+    uint8_t has_basic_sub_content;              /* +0x34 */
+    uint8_t _pad_35[3];                         /* +0x35..0x37 */
     struct luminkit_focus_text basic_sub_content; /* +0x38 */
+    uint8_t has_basic_special_title;            /* +0x44 */
+    uint8_t _pad_45[3];                         /* +0x45..0x47 */
     struct luminkit_focus_text basic_special_title; /* +0x48 */
-    uint8_t _pad_58[4];                         /* +0x58..0x5B */
+    uint8_t _pad_54[8];                         /* +0x54..0x5B */
     uint8_t has_hint_info;                      /* +0x5C */
     uint8_t _pad_5d[3];                         /* +0x5D..0x5F */
     struct luminkit_focus_text hint_title;      /* +0x60 */
+    uint8_t has_hint_sub_title;                 /* +0x6C */
+    uint8_t _pad_6d[3];                         /* +0x6D..0x6F */
     struct luminkit_focus_text hint_sub_title;  /* +0x70 */
+    uint8_t has_hint_content;                   /* +0x7C */
+    uint8_t _pad_7d[3];                         /* +0x7D..0x7F */
     struct luminkit_focus_text hint_content;    /* +0x80 */
+    uint8_t has_hint_sub_content;               /* +0x8C */
+    uint8_t _pad_8d[3];                         /* +0x8D..0x8F */
     struct luminkit_focus_text hint_sub_content;/* +0x90 */
+    uint8_t has_hint_special_title;             /* +0x9C */
+    uint8_t _pad_9d[3];                         /* +0x9D..0x9F */
     struct luminkit_focus_text hint_special_title; /* +0xA0 */
-    uint8_t _pad_b0[4];                         /* +0xB0..0xB3 */
+    uint8_t _pad_ac[8];                         /* +0xAC..0xB3 */
     uint8_t has_progress;                       /* +0xB4 */
     uint8_t _pad_b5;                            /* +0xB5 */
     uint8_t progress;                           /* +0xB6: 0..100 */
@@ -103,7 +126,7 @@ struct luminkit_pb_notify_data {
 
 struct luminkit_focus_hw_cfg {
     uint8_t mode;             /* enum luminkit_focus_mode */
-    uint8_t scene;            /* 2 on 10p/10/11, 0 on 9p */
+    uint8_t scene;            /* 2 on 10p, 1 on 11 (212px taxi), 0 on 10/9p */
     uint8_t is_lvgl_v8;       /* 1 on Band 9 Pro */
     uint8_t void_remove;      /* 1 when remove returns void (10 3.1.33 / 9p) */
     const char *handle_hex;   /* Mode A */

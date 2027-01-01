@@ -1702,18 +1702,31 @@ static struct {
     uint8_t last_progress;
     uint8_t last_has_updatable;
     uint8_t last_updatable;
+    uint8_t last_has_basic_sub_title;
+    uint8_t last_has_basic_content;
+    uint8_t last_has_hint_info;
+    uint8_t last_sub_has_color;
+    uint32_t last_sub_rgb;
+    int64_t clock_sec;
+    int clock_sec_set;
     const char *last_basic_sub_content;
     const char *last_hint_sub_content;
+    char last_basic_sub_title[96];
     char last_ticker[64];
 } TF;
 
 static int tf_clock(uint32_t clock_id, void *ts)
 {
-    uint32_t *p = (uint32_t *)ts;
+    struct {
+        int64_t tv_sec;
+        int32_t tv_nsec;
+        int32_t _pad;
+    } *p = ts;
     (void)clock_id;
-    /* 2026-12-29 12:30:00 UTC -> 20:30:00 UTC+8 */
-    p[0] = 1798547400u;
-    p[1] = 0u;
+    /* Default: 2026-12-29 12:30:00 UTC -> 20:30:00 UTC+8 */
+    p->tv_sec = TF.clock_sec_set ? TF.clock_sec : 1798547400LL;
+    p->tv_nsec = 0;
+    p->_pad = 0;
     return 0;
 }
 
@@ -1737,8 +1750,19 @@ static int tf_handle(const void *nd)
     TF.last_progress = d->focus_v2.progress;
     TF.last_has_updatable = d->focus_v2.has_updatable;
     TF.last_updatable = d->focus_v2.updatable;
+    TF.last_has_basic_sub_title = d->focus_v2.has_basic_sub_title;
+    TF.last_has_basic_content = d->focus_v2.has_basic_content;
+    TF.last_has_hint_info = d->focus_v2.has_hint_info;
+    TF.last_sub_has_color = d->focus_v2.basic_sub_title.has_color;
+    TF.last_sub_rgb = ((uint32_t)d->focus_v2.basic_sub_title.r << 16) |
+                      ((uint32_t)d->focus_v2.basic_sub_title.g << 8) |
+                      (uint32_t)d->focus_v2.basic_sub_title.b;
     TF.last_basic_sub_content = d->focus_v2.basic_sub_content.chars;
     TF.last_hint_sub_content = d->focus_v2.hint_sub_content.chars;
+    strncpy(TF.last_basic_sub_title,
+            d->focus_v2.basic_sub_title.chars ? d->focus_v2.basic_sub_title.chars : "",
+            sizeof(TF.last_basic_sub_title) - 1u);
+    TF.last_basic_sub_title[sizeof(TF.last_basic_sub_title) - 1u] = '\0';
     strncpy(TF.last_ticker, d->focus_v2.ticker ? d->focus_v2.ticker : "", 63);
     return 1;
 }
@@ -1876,10 +1900,12 @@ static void test_focus_v2_all_modes_and_helpers(void)
     ext.hint_label = "ETA";
     ext.hint_value = "2m";
 
+    /* Mode A: SINGLE_HANDLE (10 Pro scene=2): attach clears updatable=0, refresh sets 1 */
     assert(luminkit_focus_backend_attach(&cfg, &ctx, 10, &desc, &ext) == LUMINKIT_OK);
     assert(TF.remove_before_handle == 1);
     assert(TF.handle_calls == 1 && TF.last_scene == 2 && TF.last_has_v3 == 0u);
-    assert(TF.last_has_updatable == 1u && TF.last_updatable == 1u);
+    assert(TF.last_has_updatable == 0u && TF.last_updatable == 0u);
+    assert(TF.last_has_hint_info == 1u && TF.last_has_basic_content == 1u);
     assert(TF.last_progress == 75u && strcmp(TF.last_ticker, "2m") == 0);
     assert(TF.last_basic_sub_content == 0 && TF.last_hint_sub_content == 0);
     assert(luminkit_focus_owns_uid(luminkit_focus_compose_uid(
@@ -1895,10 +1921,65 @@ static void test_focus_v2_all_modes_and_helpers(void)
     upd.update_mask = LUMINKIT_ISLAND_UPD_PROGRESS;
     assert(luminkit_focus_backend_refresh(&cfg, &ctx, 10, &upd) == LUMINKIT_OK);
     assert(TF.handle_calls == 2 && TF.last_progress == 90u && strcmp(TF.last_ticker, "1m") == 0);
+    assert(TF.last_has_updatable == 1u && TF.last_updatable == 1u);
     assert(luminkit_focus_backend_detach(&cfg, &ctx, 10) == LUMINKIT_OK);
     assert(TF.remove_calls == 3);
     assert(luminkit_focus_owns_uid(luminkit_focus_compose_uid(
                "com.example.sdk", luminkit_focus_key_to_uid_num("delivery"))) == 0);
+
+    /* Mode A: SINGLE_HANDLE (Band 11 4.100.211 HyperOS 4, scene=1 adaptive taxi layout) */
+    TF.clock_sec_set = 1;
+    TF.clock_sec = 946684800LL; /* 2000-01-01 (Mirage default RTC) */
+    assert(luminkit_focus_read_wall_sec(&cfg) == 946684800u);
+    TF.clock_sec = 0LL;
+    assert(luminkit_focus_read_wall_sec(&cfg) == 0u);
+    TF.clock_sec = 12345LL; /* uptime seconds */
+    assert(luminkit_focus_read_wall_sec(&cfg) == 0u);
+    TF.clock_sec = 4102444800LL; /* 2100-01-01 upper bound */
+    assert(luminkit_focus_read_wall_sec(&cfg) == 0u);
+    TF.clock_sec_set = 0;
+
+    cfg.scene = 1u;
+    desc.subtitle = "Standup";
+    desc.short_text = "09:30 Standup";
+    desc.template_kind = LUMINKIT_ISLAND_TPL_PILL;
+    desc.progress_permille = 0u;
+    desc.accent_rgb = 0x2A5BD7u;
+    ext.hint_label = "Reminder";
+    ext.hint_value = "09:30";
+    assert(luminkit_focus_backend_attach(&cfg, &ctx, 13, &desc, &ext) == LUMINKIT_OK);
+    assert(TF.last_scene == 1 && TF.last_has_v3 == 0u);
+    assert(TF.last_has_updatable == 0u && TF.last_updatable == 0u);
+    assert(TF.last_has_hint_info == 0u);
+    assert(TF.last_has_basic_sub_title == 1u && TF.last_has_basic_content == 1u);
+    assert(strcmp(TF.last_basic_sub_title, "09:30 \xc2\xb7 Reminder") == 0);
+    assert(TF.last_sub_has_color == 1u && TF.last_sub_rgb == 0x2A5BD7u);
+
+    assert(luminkit_focus_backend_refresh(&cfg, &ctx, 13, &upd) == LUMINKIT_OK);
+    assert(TF.last_has_updatable == 1u && TF.last_updatable == 1u);
+
+    /* Default Band 11 highlight blue (#3773FF) when accent_rgb == 0 */
+    desc.accent_rgb = 0u;
+    assert(luminkit_focus_backend_attach(&cfg, &ctx, 13, &desc, &ext) == LUMINKIT_OK);
+    assert(TF.last_sub_has_color == 1u && TF.last_sub_rgb == 0x3773FFu);
+
+    /* Blank subtitle & empty hints clear has_basic_sub_title / has_basic_content */
+    desc.subtitle = "   ";
+    desc.short_text = "";
+    ext.hint_label = "";
+    ext.hint_value = "";
+    assert(luminkit_focus_backend_attach(&cfg, &ctx, 13, &desc, &ext) == LUMINKIT_OK);
+    assert(TF.last_has_basic_sub_title == 0u && TF.last_has_basic_content == 0u);
+    assert(luminkit_focus_backend_detach(&cfg, &ctx, 13) == LUMINKIT_OK);
+
+    /* Restore desc/ext for Mode B & Mode C checks */
+    desc.subtitle = "200m away";
+    desc.short_text = "2m";
+    desc.template_kind = LUMINKIT_ISLAND_TPL_PROGRESS;
+    desc.accent_rgb = 0x2A5BD7u;
+    desc.progress_permille = 750u;
+    ext.hint_label = "ETA";
+    ext.hint_value = "2m";
 
     /* Mode B: ANALYZE_INSERT_V9 (Band 10 3.1.33) */
     memset(&TF, 0, sizeof(TF));

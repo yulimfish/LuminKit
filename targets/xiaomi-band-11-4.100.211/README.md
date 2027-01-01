@@ -7,7 +7,7 @@
 - **Firmware Version**: `4.100.211` (`user-4.100.211-cn-202611301900`)
 - **Pinned AP SHA-256**: `88b17bc5b6f7942985b59421ff0521ca37d14d51b388f0d8ad1ec2932e61126b`
 - **Loader Model**: Canopus staged custom ELF32 loader (`CANOPUS_SUP_CUSTOM_LOADER = 1`, section-merged via `canopus_supervisor_sections.ld`)
-- **Physical Device Status**: `NOT_PROBED`
+- **Physical Device Status**: `NOT_PROBED` (underlying `4.100.211` `vela_ap.bin` Focus V2 / clock findings verified via disassembly & Unicorn ARMv8-M)
 
 ## Capability Readiness
 
@@ -17,12 +17,21 @@
 | Manager Config UI (`ctx->ui->set_entry`, no launcher app) | `READY` | Registered via `ctx->ui->set_entry`, persisted via `ctx->kv` (`flags = 0`) |
 | Widgets (`widget`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 11 Home Tileview one-widget-per-page engine (`s_home_tileview @ 0x200C61A4`, `deck_width = 212px`, `LUMINKIT_WMETRIC_FLAG_PAGE_PER_WIDGET`): each widget mounts its own `212x520` full-screen page in `pages[1..N]` (preserving Control Center at `pages[page_count - 1]`), supporting template pages, ABI 1.4 gradients, `LUMINKIT_WNODE_DRAW` 2D vector drawing & all 23 full-screen built-in presets |
 | Notifications (`notification`) | `LUMINKIT_BACKEND_BASELINE` | Delegated to Canopus `ctx->notify` (`FW_NOTIFICATION_INSERT`); rich cancel stubbed |
-| Super Island (`super_island`) | `LUMINKIT_BACKEND_NATIVE` | Native Focus V2 (`scene=2`, `handle_focus_msg_separately @ 0x0C5594C5`, `lvx_notification_remove_message @ 0x0C8FBC61`, OS 4 `+0x140` zeroed); verified live attach/update/dismiss + scheduler in Mirage (`PASS 8/8`, `LIVE_ISLAND id=1 sched=ok`); physical device `NOT_PROBED` |
+| Super Island (`super_island`) | `LUMINKIT_BACKEND_NATIVE` | Native Focus V2 (`scene=1` single-column adaptive taxi template, `handle_focus_msg_separately @ 0x0C5594C5`, `lvx_notification_remove_message @ 0x0C8FBC61`, OS 4 `+0x140` zeroed). Uses binary-exact 12B `focus_text` + explicit `has_basic_*` presence flags (`is_focus_resident @ 0x0C55B77A == 1`, `draw_focus_v2_item @ 0x0C562670`, `draw_focus_v2_taxi_detail @ 0x0C90FBE8`), clears `has_updatable=0, updatable=0` on fresh `attach` (`is_focus_message_update @ 0x0C55CE34`, `notifications_message_reminder_start @ 0x0C55D6AA`) and sets `updatable=1` on `refresh`, and reads `clock_gettime @ 0x0C34D58D` via 16B 8-byte-aligned `stock_timespec_t` with `1995..2100` sanity check. Previous `scene=2` passed Mirage (`PASS 8/8`, `LIVE_ISLAND id=1 sched=ok`); Mirage re-run for `scene=1`/`updatable=0` is `PENDING`; physical device `NOT_PROBED`. |
 | Control Center Quick Tiles (`quick_tile`) | `LUMINKIT_BACKEND_NATIVE` | Native Band 11 Control Center injection (`s_ctrl_ctx @ 0x200C5C2C` -> `tile_btns[0] + 0x54` -> `parent + 0x04`), supports toggle ON/OFF, long-press page entry, and single-click page entry (`FW_ACTIVITY_NAVIGATE`) |
 | QuickApp Bridge (`@app-module/luminkit`) | `LUMINKIT_BACKEND_UNSUPPORTED` | Upstream Canopus ADR-CAN-014 (`CANOPUS_SVC_QUICKAPP`) is not yet implemented for Band 11 (`q66`) |
 
 ## Recovered Firmware Anchors (Pinned AP SHA-256 `88b17bc5...`)
 
+- **Focus V2 / Clock anchors (`4.100.211`)**:
+  - `clock_gettime`: `0x0C34D58D` (Thumb; 16B 8-byte-aligned `stock_timespec_t`, `1995..2100` sanity check)
+  - `handle_focus_msg_separately`: `0x0C5594C5` (Thumb; unconditionally reads `[notify_data + 0x140]`)
+  - `lvx_notification_remove_message`: `0x0C8FBC61` (Thumb; removes prior node so attach enters `INSERT`)
+  - `is_focus_resident`: `0x0C55B77A` (`scene == 1` or `2` returns `1`)
+  - `is_focus_message_update`: `0x0C55CE34` (reads `focus_v2[+0xBD]` `updatable`; non-zero skips popup)
+  - `notifications_message_reminder_start`: `0x0C55D6AA` (reminder popup entry)
+  - `draw_focus_v2_item`: `0x0C562670` (`scene=1` single-column adaptive card; `scene=2` clips on `212px` screen)
+  - `draw_focus_v2_taxi_detail`: `0x0C90FBE8` (`scene=1` centered detail view)
 - `s_home_tileview` SRAM slot: `0x200C61A4` (`lvx_tileview_t *`: `+0x64 active_idx`, `+0x68 pages`, `+0x70 page_count`, `+0x78 view_cnt`, `+0x8d flags`)
 - `control_center_create`: `0x0C54EE7C` (Thumb)
 - `s_ctrl_ctx` SRAM slot: `0x200C5C2C` (`struct ctrl_ctx *`, `0x88` bytes)

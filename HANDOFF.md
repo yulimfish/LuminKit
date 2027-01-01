@@ -4,7 +4,33 @@
 
 ---
 
-## Latest Handoff Entry (Band 9 Pro 3.1.190 Normal Notification `48×48` LVGL v8 Icon Auto-Downscale)
+## Latest Handoff Entry (Band 11 4.100.211 Focus V2 `scene=1`, `updatable=0`/`has_*` Layout & 64-bit `stock_timespec_t`)
+
+- **Date**: 2027-01-01 (Author: Sha-ma / Antigravity)
+- **Changes** (ABI remains `1.5`, zero embedded icons, zero business logic):
+  1. **Binary-Exact 12B `focus_text` & Explicit `has_*` Presence Booleans (`include/luminkit_focus_backend.h`, `src/focus_backend.c`)**:
+     - Refined `struct luminkit_focus_text` from `16B` to the exact `12B` layout and exposed all `has_basic_*` / `has_hint_*` presence flags in `struct luminkit_pb_focus_v2` (unchanged total sizes `0xC4` / `0x160`, enforced via `_Static_assert`).
+  2. **Band 11 (`q66` / `xiaomi-band-11-4.100.211`) `scene=1` Adaptive Taxi Layout (`targets/xiaomi-band-11-4.100.211/adapter.c`, `src/focus_backend.c`)**:
+     - Switched `s_q66_211_focus_cfg.scene` from `2u` to `1u` (`is_focus_resident @ 0x0C55B77A == 1`, `draw_focus_v2_item @ 0x0C562670`, `draw_focus_v2_taxi_detail @ 0x0C90FBE8`), eliminating left-edge clipping and ~260px empty white-card padding on the `212×520` display.
+     - Added `scene == 1u` formatting branch combining `hint_value`/`hint_label` with `" · "` into `basic_sub_title` (caller accent or default `#3773FF`), toggling `has_basic_sub_title` / `has_basic_content` only when non-blank, clearing `has_hint_info` and all unused `has_*` flags, and keeping all text pointers in writable stack buffers. Preserved `p67` (`scene=2`) `put_opt_text_field(..., 0)` NULL optional pointers and `o66`/`n67` (`scene=0`) writable `blank_*` buffers.
+  3. **Focus V2 `updatable=0` on Fresh `attach` for `MODE_SINGLE_HANDLE` (`src/focus_backend.c`)**:
+     - Extended the `has_updatable = 0, updatable = 0` fresh-attach rule from `V8_9P` to `LUMINKIT_FOCUS_MODE_SINGLE_HANDLE` (`Band 11 4.100.211`: `is_focus_message_update @ 0x0C55CE34` -> `notifications_message_reminder_start @ 0x0C55D6AA`). Keeps `updatable = 1` on `refresh` and retains `CANOPUS_HAPTIC_ALERT` for `MODE_SINGLE_HANDLE`.
+  4. **64-bit `stock_timespec_t` & Sanity Window (`include/luminkit_focus_backend.h`, `src/focus_backend.c`)**:
+     - Enlarged `luminkit_focus_read_wall_sec()` buffer to an 8-byte-aligned 16-byte `{ int64_t tv_sec; int32_t tv_nsec; int32_t _pad; }` matching firmware `stock_timespec_t` (`clock_gettime @ 0x0C34D58D`), and added `LUMINKIT_FOCUS_CLOCK_MIN_SEC` (`788918400`, `1995-01-01`) .. `LUMINKIT_FOCUS_CLOCK_MAX_SEC` (`4102444800`, `2100-01-01`) bounds checking (64-bit comparisons only, no `__aeabi_uldivmod`).
+  5. **Tests & Docs (`tests/host/test_luminkit.c`, `targets/xiaomi-band-11-4.100.211/README.md`, `README.md`)**:
+     - Updated `tf_clock` to 16B `int64_t tv_sec` with `1995..2100` bounds assertions, updated Mode A `scene=2` `attach`/`refresh` `updatable` checks, and added Mode A `scene=1` Band 11 tests (combined subtitle, custom accent & default `#3773FF`, blank-content suppression, `refresh` `updatable=1`).
+- **Verification**:
+  - Host C test suite (`LLVM clang --target=x86_64-w64-windows-gnu --sysroot=..\mingw64 -fuse-ld=lld`, `-std=c11 -O1 -g -Wall -Wextra -Werror -DLUMINKIT_HOST_TEST=1`, `_canopus_upstream` headers): `CLANG EXIT=0`, `PASS: all LuminKit host tests passed`, `RUN EXIT=0`.
+  - ARMv8-M freestanding cross-compile (`LLVM clang`, `thumbv8m.main-none-eabi`, `-mcpu=cortex-m33 -mfpu=none -mfloat-abi=soft -ffreestanding -std=c11 -O2 -Wall -Wextra -Werror -fno-function-sections -fno-data-sections`) for `focus_backend.c`, `ipc_mailbox.c`, `target_adapter.c`, `core.c`, `module.c` across `xiaomi-band-11-4.100.211`, `xiaomi-band-11-4.100.230`, `xiaomi-band-10-pro-3.101.043`, `xiaomi-band-10-3.1.33`, `xiaomi-band-9-pro-3.1.190`: `PASS` (0 warnings, 0 errors; `llvm-nm -u` confirmed zero undefined libc / `__aeabi_*` symbols in Band 11 `focus_backend.o` and `target_adapter.o`).
+  - Mirage emulator re-run for `scene=1` / `updatable=0`: `PENDING` (Windows workstation without Mirage/external drive).
+  - Physical Band 11 hardware: `NOT_PROBED` for LuminKit module binary (underlying `4.100.211` `vela_ap.bin` findings validated via disassembly & Unicorn ARMv8-M).
+- **Next Steps**:
+  1. Re-run `scripts/package.sh --with-demo` and `scripts/test-mirage.py 211` / `043` / `190` on macOS workstation and visually inspect the new `scene=1` Focus V2 white card & detail view on `q66 211`.
+  2. Probe physical Band 11 `4.100.211` for Focus V2 popup, resident capsule, and `clock_gettime` wall-clock timestamps.
+
+---
+
+## Previous Handoff Entry (Band 9 Pro 3.1.190 Normal Notification `48×48` LVGL v8 Icon Auto-Downscale)
 
 - **Date**: 2026-12-31 (Author: Sha-ma / Antigravity)
 - **Changes** (ABI remains `1.5`, zero embedded icons, zero business logic):

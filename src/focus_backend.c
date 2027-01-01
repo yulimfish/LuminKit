@@ -10,7 +10,7 @@
 
 /* Compile-time exact ABI layout verification for 32-bit ARM targets. */
 #if !defined(LUMINKIT_HOST_TEST) || (__SIZEOF_POINTER__ == 4)
-_Static_assert(sizeof(struct luminkit_focus_text) == 16u, "focus_text must be 16B");
+_Static_assert(sizeof(struct luminkit_focus_text) == 12u, "focus_text must be 12B");
 _Static_assert(sizeof(struct luminkit_pb_focus_v2) == 0xC4u, "pb_focus_v2 must be 0xC4B");
 _Static_assert(sizeof(struct luminkit_pb_notify_data) == 0x160u, "pb_notify_data must be 0x160B");
 _Static_assert(offsetof(struct luminkit_pb_notify_data, title) == 0x08u, "title offset");
@@ -24,10 +24,24 @@ _Static_assert(offsetof(struct luminkit_pb_notify_data, focus_v2) == 0x58u, "foc
 _Static_assert(offsetof(struct luminkit_pb_notify_data, has_focus_v3) == 0x140u, "has_focus_v3 offset");
 _Static_assert(offsetof(struct luminkit_pb_focus_v2, ticker) == 0x04u, "ticker offset");
 _Static_assert(offsetof(struct luminkit_pb_focus_v2, basic_title) == 0x08u, "basic_title offset");
+_Static_assert(offsetof(struct luminkit_pb_focus_v2, has_basic_sub_title) == 0x14u, "has_basic_sub_title offset");
+_Static_assert(offsetof(struct luminkit_pb_focus_v2, basic_sub_title) == 0x18u, "basic_sub_title offset");
+_Static_assert(offsetof(struct luminkit_pb_focus_v2, has_basic_content) == 0x24u, "has_basic_content offset");
 _Static_assert(offsetof(struct luminkit_pb_focus_v2, basic_content) == 0x28u, "basic_content offset");
+_Static_assert(offsetof(struct luminkit_pb_focus_v2, has_basic_sub_content) == 0x34u, "has_basic_sub_content offset");
+_Static_assert(offsetof(struct luminkit_pb_focus_v2, basic_sub_content) == 0x38u, "basic_sub_content offset");
+_Static_assert(offsetof(struct luminkit_pb_focus_v2, has_basic_special_title) == 0x44u, "has_basic_special_title offset");
+_Static_assert(offsetof(struct luminkit_pb_focus_v2, basic_special_title) == 0x48u, "basic_special_title offset");
 _Static_assert(offsetof(struct luminkit_pb_focus_v2, has_hint_info) == 0x5Cu, "has_hint_info offset");
 _Static_assert(offsetof(struct luminkit_pb_focus_v2, hint_title) == 0x60u, "hint_title offset");
+_Static_assert(offsetof(struct luminkit_pb_focus_v2, has_hint_sub_title) == 0x6Cu, "has_hint_sub_title offset");
+_Static_assert(offsetof(struct luminkit_pb_focus_v2, hint_sub_title) == 0x70u, "hint_sub_title offset");
+_Static_assert(offsetof(struct luminkit_pb_focus_v2, has_hint_content) == 0x7Cu, "has_hint_content offset");
 _Static_assert(offsetof(struct luminkit_pb_focus_v2, hint_content) == 0x80u, "hint_content offset");
+_Static_assert(offsetof(struct luminkit_pb_focus_v2, has_hint_sub_content) == 0x8Cu, "has_hint_sub_content offset");
+_Static_assert(offsetof(struct luminkit_pb_focus_v2, hint_sub_content) == 0x90u, "hint_sub_content offset");
+_Static_assert(offsetof(struct luminkit_pb_focus_v2, has_hint_special_title) == 0x9Cu, "has_hint_special_title offset");
+_Static_assert(offsetof(struct luminkit_pb_focus_v2, hint_special_title) == 0xA0u, "hint_special_title offset");
 _Static_assert(offsetof(struct luminkit_pb_focus_v2, has_progress) == 0xB4u, "has_progress offset");
 _Static_assert(offsetof(struct luminkit_pb_focus_v2, progress) == 0xB6u, "progress offset");
 _Static_assert(offsetof(struct luminkit_pb_focus_v2, has_updatable) == 0xBCu, "has_updatable offset");
@@ -697,13 +711,17 @@ int32_t luminkit_focus_stage_notify_icon_v8(const struct canopus_context_v1 *ctx
 
 uint32_t luminkit_focus_read_wall_sec(const struct luminkit_focus_hw_cfg *cfg)
 {
+    /* Match firmware stock_timespec_t (tv_sec 64-bit @ +0, tv_nsec 32-bit @ +8)
+     * with 8-byte alignment so STRD writes never overflow or fault. */
     struct {
-        uint32_t tv_sec;
-        uint32_t tv_nsec;
+        int64_t tv_sec;
+        int32_t tv_nsec;
+        int32_t _pad;
     } ts;
     focus_clock_fn fn = 0;
-    ts.tv_sec = 0u;
-    ts.tv_nsec = 0u;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    ts._pad = 0;
 
 #ifdef LUMINKIT_HOST_TEST
     (void)cfg;
@@ -716,7 +734,27 @@ uint32_t luminkit_focus_read_wall_sec(const struct luminkit_focus_hw_cfg *cfg)
 #endif
     if (fn == 0) return 0u;
     if (fn(0u, &ts) != 0) return 0u;
-    return ts.tv_sec;
+    if (ts.tv_sec < (int64_t)LUMINKIT_FOCUS_CLOCK_MIN_SEC ||
+        ts.tv_sec >= (int64_t)LUMINKIT_FOCUS_CLOCK_MAX_SEC) {
+        return 0u;
+    }
+    return (uint32_t)ts.tv_sec;
+}
+
+static int is_nonblank_str(const char *s)
+{
+    if (s == 0) return 0;
+    while (*s != '\0') {
+        if (*s != ' ' && *s != '\t' && *s != '\r' && *s != '\n') return 1;
+        s++;
+    }
+    return 0;
+}
+
+static uint32_t focus_utf8_append_safe(char *dst, uint32_t pos, uint32_t cap, const char *src)
+{
+    if (dst == 0 || cap == 0u || pos >= cap) return pos;
+    return pos + luminkit_focus_utf8_copy(dst + pos, cap - pos, src);
 }
 
 static void put_text_field(struct luminkit_focus_text *f, const char *s,
@@ -758,6 +796,7 @@ static int32_t focus_dispatch_slot(const struct luminkit_focus_hw_cfg *cfg,
     char ticker_buf[64];
     char hint_label_buf[LUMINKIT_KEY_MAX];
     char hint_value_buf[LUMINKIT_KEY_MAX];
+    char sub_title_buf[LUMINKIT_KEY_MAX * 2u + 4u];
     char blank_sub_title[2];
     char blank_sub_content[2];
     char blank_special[2];
@@ -766,6 +805,9 @@ static int32_t focus_dispatch_slot(const struct luminkit_focus_hw_cfg *cfg,
     char blank_hint_sub_title[2];
     char blank_hint_sub_content[2];
     char blank_hint_special[2];
+    int content_nonblank;
+    int label_nonblank;
+    int value_nonblank;
     uint32_t wall_sec;
     uint64_t uid;
     uint8_t r, g, b;
@@ -848,36 +890,91 @@ static int32_t focus_dispatch_slot(const struct luminkit_focus_hw_cfg *cfg,
     data.focus_v2.scene = cfg->scene;
     data.focus_v2.ticker = ticker_buf;
     put_text_field(&data.focus_v2.basic_title, title_buf, 0, 0u, 0u, 0u);
-    put_text_field(&data.focus_v2.basic_content, subtitle_buf, 0, 0u, 0u, 0u);
-    if (cfg->mode == LUMINKIT_FOCUS_MODE_SINGLE_HANDLE) {
-        /* Mode A parsers/UI builders on p67/q66 check NULL pointers; leaving
-         * unused optional slots NULL avoids stray " | " separators and blank lines. */
-        put_opt_text_field(&data.focus_v2.basic_sub_title, 0);
-        put_opt_text_field(&data.focus_v2.basic_sub_content, 0);
-        put_opt_text_field(&data.focus_v2.basic_special_title, 0);
-    } else {
-        put_text_field(&data.focus_v2.basic_sub_title, blank_sub_title, 0, 0u, 0u, 0u);
-        put_text_field(&data.focus_v2.basic_sub_content, blank_sub_content, 0, 0u, 0u, 0u);
-        put_text_field(&data.focus_v2.basic_special_title, blank_special, 0, 0u, 0u, 0u);
-    }
+    content_nonblank = is_nonblank_str(slot->subtitle);
+    label_nonblank = is_nonblank_str(hint_label_buf);
+    value_nonblank = is_nonblank_str(hint_value_buf);
 
-    data.focus_v2.has_hint_info = 1u;
-    put_text_field(&data.focus_v2.hint_title,
-                   (hint_value_buf[0] != '\0') ? hint_value_buf : blank_hint_title,
-                   has_color, r, g, b);
-    if (cfg->mode == LUMINKIT_FOCUS_MODE_SINGLE_HANDLE) {
-        put_opt_text_field(&data.focus_v2.hint_content,
-                           (hint_label_buf[0] != '\0') ? hint_label_buf : 0);
-        put_opt_text_field(&data.focus_v2.hint_sub_title, 0);
-        put_opt_text_field(&data.focus_v2.hint_sub_content, 0);
-        put_opt_text_field(&data.focus_v2.hint_special_title, 0);
-    } else {
-        put_text_field(&data.focus_v2.hint_content,
-                       (hint_label_buf[0] != '\0') ? hint_label_buf : blank_hint_content,
-                       0, 0u, 0u, 0u);
+    if (cfg->scene == 1u) {
+        /* Band 11 (212px narrow screen) single-column adaptive taxi template:
+         * avoids scene=2 left-edge clipping and ~260px empty white-card padding
+         * while keeping is_focus_resident (0x0C55B77A) == 1. */
+        uint32_t pos = 0u;
+        sub_title_buf[0] = '\0';
+        if (value_nonblank && label_nonblank) {
+            pos = focus_utf8_append_safe(sub_title_buf, pos, (uint32_t)sizeof(sub_title_buf), hint_value_buf);
+            pos = focus_utf8_append_safe(sub_title_buf, pos, (uint32_t)sizeof(sub_title_buf), " \xc2\xb7 ");
+            (void)focus_utf8_append_safe(sub_title_buf, pos, (uint32_t)sizeof(sub_title_buf), hint_label_buf);
+        } else if (value_nonblank) {
+            (void)focus_utf8_append_safe(sub_title_buf, pos, (uint32_t)sizeof(sub_title_buf), hint_value_buf);
+        } else if (label_nonblank) {
+            (void)focus_utf8_append_safe(sub_title_buf, pos, (uint32_t)sizeof(sub_title_buf), hint_label_buf);
+        }
+        if (sub_title_buf[0] != '\0') {
+            data.focus_v2.has_basic_sub_title = 1u;
+            put_text_field(&data.focus_v2.basic_sub_title, sub_title_buf, 1,
+                           has_color ? r : 0x37u,
+                           has_color ? g : 0x73u,
+                           has_color ? b : 0xFFu);
+        } else {
+            data.focus_v2.has_basic_sub_title = 0u;
+            put_text_field(&data.focus_v2.basic_sub_title, blank_sub_title, 0, 0u, 0u, 0u);
+        }
+        data.focus_v2.has_basic_content = (uint8_t)(content_nonblank ? 1u : 0u);
+        put_text_field(&data.focus_v2.basic_content, subtitle_buf, 0, 0u, 0u, 0u);
+        data.focus_v2.has_basic_sub_content = 0u;
+        put_text_field(&data.focus_v2.basic_sub_content, blank_sub_content, 0, 0u, 0u, 0u);
+        data.focus_v2.has_basic_special_title = 0u;
+        put_text_field(&data.focus_v2.basic_special_title, blank_special, 0, 0u, 0u, 0u);
+        data.focus_v2.has_hint_info = 0u;
+        put_text_field(&data.focus_v2.hint_title, blank_hint_title, 0, 0u, 0u, 0u);
+        data.focus_v2.has_hint_sub_title = 0u;
         put_text_field(&data.focus_v2.hint_sub_title, blank_hint_sub_title, 0, 0u, 0u, 0u);
+        data.focus_v2.has_hint_content = 0u;
+        put_text_field(&data.focus_v2.hint_content, blank_hint_content, 0, 0u, 0u, 0u);
+        data.focus_v2.has_hint_sub_content = 0u;
         put_text_field(&data.focus_v2.hint_sub_content, blank_hint_sub_content, 0, 0u, 0u, 0u);
+        data.focus_v2.has_hint_special_title = 0u;
         put_text_field(&data.focus_v2.hint_special_title, blank_hint_special, 0, 0u, 0u, 0u);
+    } else {
+        data.focus_v2.has_basic_sub_title = 0u;
+        data.focus_v2.has_basic_content = 1u;
+        put_text_field(&data.focus_v2.basic_content, subtitle_buf, 0, 0u, 0u, 0u);
+        data.focus_v2.has_basic_sub_content = 0u;
+        data.focus_v2.has_basic_special_title = 0u;
+        if (cfg->mode == LUMINKIT_FOCUS_MODE_SINGLE_HANDLE) {
+            /* Mode A parsers/UI builders on p67 check NULL pointers; leaving
+             * unused optional slots NULL avoids stray " | " separators and blank lines. */
+            put_opt_text_field(&data.focus_v2.basic_sub_title, 0);
+            put_opt_text_field(&data.focus_v2.basic_sub_content, 0);
+            put_opt_text_field(&data.focus_v2.basic_special_title, 0);
+        } else {
+            put_text_field(&data.focus_v2.basic_sub_title, blank_sub_title, 0, 0u, 0u, 0u);
+            put_text_field(&data.focus_v2.basic_sub_content, blank_sub_content, 0, 0u, 0u, 0u);
+            put_text_field(&data.focus_v2.basic_special_title, blank_special, 0, 0u, 0u, 0u);
+        }
+
+        data.focus_v2.has_hint_info = 1u;
+        put_text_field(&data.focus_v2.hint_title,
+                       (hint_value_buf[0] != '\0') ? hint_value_buf : blank_hint_title,
+                       has_color, r, g, b);
+        data.focus_v2.has_hint_sub_title = 0u;
+        data.focus_v2.has_hint_content = 0u;
+        data.focus_v2.has_hint_sub_content = 0u;
+        data.focus_v2.has_hint_special_title = 0u;
+        if (cfg->mode == LUMINKIT_FOCUS_MODE_SINGLE_HANDLE) {
+            put_opt_text_field(&data.focus_v2.hint_content,
+                               (hint_label_buf[0] != '\0') ? hint_label_buf : 0);
+            put_opt_text_field(&data.focus_v2.hint_sub_title, 0);
+            put_opt_text_field(&data.focus_v2.hint_sub_content, 0);
+            put_opt_text_field(&data.focus_v2.hint_special_title, 0);
+        } else {
+            put_text_field(&data.focus_v2.hint_content,
+                           (hint_label_buf[0] != '\0') ? hint_label_buf : blank_hint_content,
+                           0, 0u, 0u, 0u);
+            put_text_field(&data.focus_v2.hint_sub_title, blank_hint_sub_title, 0, 0u, 0u, 0u);
+            put_text_field(&data.focus_v2.hint_sub_content, blank_hint_sub_content, 0, 0u, 0u, 0u);
+            put_text_field(&data.focus_v2.hint_special_title, blank_hint_special, 0, 0u, 0u, 0u);
+        }
     }
 
     if (slot->template_kind == LUMINKIT_ISLAND_TPL_PROGRESS ||
@@ -890,11 +987,14 @@ static int32_t focus_dispatch_slot(const struct luminkit_focus_hw_cfg *cfg,
         data.focus_v2.has_progress = 0u;
         data.focus_v2.progress = 0u;
     }
-    if (cfg->mode == LUMINKIT_FOCUS_MODE_ANALYZE_INSERT_V8_9P && allow_vibrate) {
-        /* Band 9 Pro 3.1.190: is_focus_message_update (0x0C2AF7A4) reads
-         * focus_v2.updatable; 1 suppresses screen wake and run_custom_vibration
-         * (0x0C2AF80C). Since remove_list_fn already removed any prior node,
-         * clear updatable on fresh attach to trigger full popup + stock alert. */
+    if ((cfg->mode == LUMINKIT_FOCUS_MODE_SINGLE_HANDLE ||
+         cfg->mode == LUMINKIT_FOCUS_MODE_ANALYZE_INSERT_V8_9P) &&
+        allow_vibrate) {
+        /* Band 11 4.100.211 (is_focus_message_update @ 0x0C55CE34 ->
+         * notifications_message_reminder_start @ 0x0C55D6AA) and Band 9 Pro 3.1.190
+         * (0x0C2AF7A4 -> run_custom_vibration @ 0x0C2AF80C) treat updatable=1 as a
+         * silent update and skip popup/wake/alert. Since we remove prior nodes before
+         * inserting on attach, clear updatable=0 on fresh attach and set 1 on refresh. */
         data.focus_v2.has_updatable = 0u;
         data.focus_v2.updatable = 0u;
     } else {

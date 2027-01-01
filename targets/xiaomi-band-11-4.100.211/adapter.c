@@ -339,7 +339,7 @@ static void q66_211_focus_center_tick(void)
 
 static const struct luminkit_focus_hw_cfg s_q66_211_focus_cfg = {
     LUMINKIT_FOCUS_MODE_SINGLE_HANDLE,
-    2u, /* scene=2: 3-zone ticket template + Super Island */
+    1u, /* scene=1: single-column adaptive taxi template + Super Island resident */
     0u, /* LVGL v9 icons */
     0u, /* remove_message returns int */
     "c5594c5", /* handle_focus_msg_separately (OS4 +0x140 zeroed) */
@@ -437,7 +437,7 @@ static const struct luminkit_target_adapter s_q66_211_adapter = {
         "88b17bc5b6f7942985b59421ff0521ca37d14d51b388f0d8ad1ec2932e61126b",
         LUMINKIT_BACKEND_NATIVE,      /* widget: native q66 Home tileview page */
         LUMINKIT_BACKEND_BASELINE,    /* notification: Canopus ctx->notify baseline */
-        LUMINKIT_BACKEND_NATIVE,      /* super_island: native Focus V2 (scene=2, OS4 safe) */
+        LUMINKIT_BACKEND_NATIVE,      /* super_island: native Focus V2 (scene=1, OS4 safe) */
         LUMINKIT_BACKEND_NATIVE,      /* quick_tile: native q66 Control Center backend */
         LUMINKIT_BACKEND_UNSUPPORTED, /* quickapp: pending Canopus ADR-CAN-014 q66 */
         LUMINKIT_WMETRIC_FLAG_PAGE_PER_WIDGET,
